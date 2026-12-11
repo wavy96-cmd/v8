@@ -5931,6 +5931,23 @@ export interface RollingSummaryData {
   updatedAt: number;
 }
 
+export interface CoreJournalState {
+  companions: string[];
+  active_promises: string[];
+  key_events: string[];
+  lastUpdatedTurn?: number;
+  updatedAt?: number;
+}
+
+export interface AutoMemoryBookEntry {
+  id: string;
+  keywords: string[];
+  content: string;
+  witnesses?: string[];
+  turnIndex?: number;
+  updatedAt?: number;
+}
+
 export interface StoryClockState {
   enabled: boolean;
   autoAdvance: boolean;
@@ -6254,6 +6271,12 @@ export interface MemoryManagerConfig {
   chronicleLog?: string[];
   /** Mốc số lượt gần nhất đã được tóm tắt nối vào chronicleLog */
   chronicleLastSummarizedTurn?: number;
+  /** Sổ tay ReMemory cốt lõi tự cập nhật định kỳ mỗi 5 lượt / chuyển cảnh */
+  coreJournal?: CoreJournalState;
+  /** Thẻ ký ức kích hoạt theo từ khóa từ các lượt cũ ngoài cửa sổ 10 lượt */
+  memoryBooks?: AutoMemoryBookEntry[];
+  /** Mốc lượt cũ nhất đã trích xuất xong sang Auto Memory Books */
+  memoryBooksLastTurn?: number;
   storyClock?: StoryClockState;
   cultivation?: CultivationProfile;
 }

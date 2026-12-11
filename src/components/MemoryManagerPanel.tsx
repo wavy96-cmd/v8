@@ -24,7 +24,9 @@ import {
   X,
 } from 'lucide-react';
 import type {
+  AutoMemoryBookEntry,
   CharacterStateSnapshot,
+  CoreJournalState,
   MemoryArcStatus,
   MemoryEntry,
   MemoryEntryCategory,
@@ -35,15 +37,24 @@ import type {
 import {
   closeMemoryArc,
   compactLongTermMemory,
+  createEmptyCoreJournal,
   DEFAULT_MEMORY_ARC,
   estimateMemoryFootprintBytes,
   extractMemoryKeywords,
+  getLastActiveMemorySessionKey,
+  MAX_AUTO_MEMORY_BOOKS,
   MAX_LONG_TERM_ENTRIES,
   MAX_WITNESSES_PER_ENTRY,
+  mergeMemoryWithExtrasCache,
   normalizeMemoryArcName,
   normalizeMemoryArcStatus,
+  readMemoryExtrasCache,
   reopenMemoryArc,
+  sanitizeAutoMemoryBookEntry,
+  sanitizeAutoMemoryBooks,
+  sanitizeCoreJournal,
   sanitizeEntityList,
+  writeMemoryExtrasCache,
 } from '../utils/longTermMemory';
 import { matchesQuery } from '../utils/search';
 import {
@@ -59,7 +70,7 @@ import { applyClockDeltaToCultivation } from '../utils/cultivation';
 import { isInvalidNpcState } from '../utils/characterUtils';
 import { CharacterNameBadge } from './CharacterNameBadge';
 
-export type MemorySubTab = 'lorebook' | 'states' | 'summary';
+export type MemorySubTab = 'lorebook' | 'states' | 'rememory' | 'summary';
 
 const CATEGORY_META: Record<
   MemoryEntryCategory,
@@ -218,6 +229,63 @@ export function MemoryManagerPanel({
   const [summaryDraft, setSummaryDraft] = useState(
     memory.rollingSummary?.content || '',
   );
+
+  // ReMemory Core Journal drafts
+  const resolvedCoreJournal = useMemo(
+    () => sanitizeCoreJournal(memory.coreJournal),
+    [memory.coreJournal],
+  );
+  const [journalCompanionsText, setJournalCompanionsText] = useState(() =>
+    resolvedCoreJournal.companions.join('\n'),
+  );
+  const [journalPromisesText, setJournalPromisesText] = useState(() =>
+    resolvedCoreJournal.active_promises.join('\n'),
+  );
+  const [journalEventsText, setJournalEventsText] = useState(() =>
+    resolvedCoreJournal.key_events.join('\n'),
+  );
+
+  useEffect(() => {
+    setJournalCompanionsText(resolvedCoreJournal.companions.join('\n'));
+    setJournalPromisesText(resolvedCoreJournal.active_promises.join('\n'));
+    setJournalEventsText(resolvedCoreJournal.key_events.join('\n'));
+  }, [
+    resolvedCoreJournal.companions,
+    resolvedCoreJournal.active_promises,
+    resolvedCoreJournal.key_events,
+  ]);
+
+  // Auto Memory Books local state
+  const [bookSearchQuery, setBookSearchQuery] = useState('');
+  const [addingBook, setAddingBook] = useState(false);
+  const [newBookKeywordsText, setNewBookKeywordsText] = useState('');
+  const [newBookWitnessesText, setNewBookWitnessesText] = useState('');
+  const [newBookContent, setNewBookContent] = useState('');
+  const [editingBookId, setEditingBookId] = useState<string | null>(null);
+  const [editBookKeywordsText, setEditBookKeywordsText] = useState('');
+  const [editBookWitnessesText, setEditBookWitnessesText] = useState('');
+  const [editBookContent, setEditBookContent] = useState('');
+  const [rememorySavedNote, setRememorySavedNote] = useState<string | null>(
+    null,
+  );
+
+  // Sync newer background ReMemory & Auto Memory Books updates from local cache into save state
+  useEffect(() => {
+    const sessionKey = getLastActiveMemorySessionKey();
+    if (!sessionKey) return;
+    const cached = readMemoryExtrasCache(sessionKey);
+    if (!cached) return;
+    const merged = mergeMemoryWithExtrasCache(memory, sessionKey);
+    const journalChanged =
+      (merged.coreJournal?.updatedAt || 0) >
+      (memory.coreJournal?.updatedAt || 0);
+    const booksChanged =
+      (merged.memoryBooks?.length || 0) > (memory.memoryBooks?.length || 0) ||
+      (merged.memoryBooksLastTurn || 0) > (memory.memoryBooksLastTurn || 0);
+    if (journalChanged || booksChanged) {
+      onUpdateMemory((prev) => mergeMemoryWithExtrasCache(prev, sessionKey));
+    }
+  }, [memory, onUpdateMemory]);
 
   // Story Clock inline quick-edit state
   const currentClock = useMemo(
@@ -559,6 +627,140 @@ export function MemoryManagerPanel({
     }));
   };
 
+  const memoryBooksList = useMemo(
+    () => sanitizeAutoMemoryBooks(memory.memoryBooks),
+    [memory.memoryBooks],
+  );
+
+  const filteredMemoryBooks = useMemo(() => {
+    const q = bookSearchQuery.trim();
+    if (!q) return memoryBooksList;
+    return memoryBooksList.filter(
+      (b) =>
+        matchesQuery(b.keywords.join(', '), q) ||
+        matchesQuery(b.content, q) ||
+        matchesQuery((b.witnesses || []).join(', '), q),
+    );
+  }, [memoryBooksList, bookSearchQuery]);
+
+  const parseLines = (raw: string) =>
+    raw
+      .split(/\r?\n/)
+      .map((l) => l.replace(/^[-•*]\s*/, '').trim())
+      .filter(Boolean);
+
+  const handleSaveCoreJournal = () => {
+    const nextJournal: CoreJournalState = sanitizeCoreJournal({
+      companions: parseLines(journalCompanionsText),
+      active_promises: parseLines(journalPromisesText),
+      key_events: parseLines(journalEventsText),
+      lastUpdatedTurn: resolvedCoreJournal.lastUpdatedTurn || turnCount,
+      updatedAt: Date.now(),
+    });
+    const sessionKey = getLastActiveMemorySessionKey();
+    if (sessionKey) {
+      writeMemoryExtrasCache(sessionKey, { coreJournal: nextJournal });
+    }
+    onUpdateMemory((prev) => ({
+      ...prev,
+      coreJournal: nextJournal,
+    }));
+    setRememorySavedNote('Đã lưu Sổ tay ReMemory.');
+    window.setTimeout(() => setRememorySavedNote(null), 2600);
+  };
+
+  const handleClearCoreJournal = () => {
+    const empty = { ...createEmptyCoreJournal(), updatedAt: Date.now() };
+    const sessionKey = getLastActiveMemorySessionKey();
+    if (sessionKey) {
+      writeMemoryExtrasCache(sessionKey, { coreJournal: empty });
+    }
+    onUpdateMemory((prev) => ({
+      ...prev,
+      coreJournal: empty,
+    }));
+    setJournalCompanionsText('');
+    setJournalPromisesText('');
+    setJournalEventsText('');
+  };
+
+  const parseKeywordsCsv = (raw: string) =>
+    raw
+      .split(/[,;\n]+/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+
+  const handleAddMemoryBook = () => {
+    const content = newBookContent.trim();
+    if (!content) return;
+    const entry = sanitizeAutoMemoryBookEntry({
+      id: `mbook_manual_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      keywords: parseKeywordsCsv(newBookKeywordsText),
+      content,
+      witnesses: parseWitnessesInput(newBookWitnessesText),
+      turnIndex: turnCount > 0 ? safeTurnIdx : undefined,
+      updatedAt: Date.now(),
+    });
+    if (!entry) return;
+    const nextBooks = sanitizeAutoMemoryBooks([entry, ...memoryBooksList]);
+    const sessionKey = getLastActiveMemorySessionKey();
+    if (sessionKey) {
+      writeMemoryExtrasCache(sessionKey, { memoryBooks: nextBooks });
+    }
+    onUpdateMemory((prev) => ({
+      ...prev,
+      memoryBooks: nextBooks,
+    }));
+    setNewBookKeywordsText('');
+    setNewBookWitnessesText('');
+    setNewBookContent('');
+    setAddingBook(false);
+  };
+
+  const handleSaveEditMemoryBook = (id: string) => {
+    const content = editBookContent.trim();
+    if (!content) return;
+    const updatedEntry = sanitizeAutoMemoryBookEntry({
+      id,
+      keywords: parseKeywordsCsv(editBookKeywordsText),
+      content,
+      witnesses: parseWitnessesInput(editBookWitnessesText),
+      updatedAt: Date.now(),
+    });
+    if (!updatedEntry) return;
+    const nextBooks = sanitizeAutoMemoryBooks(
+      memoryBooksList.map((b) =>
+        b.id === id
+          ? {
+              ...updatedEntry,
+              turnIndex: b.turnIndex,
+            }
+          : b,
+      ),
+    );
+    const sessionKey = getLastActiveMemorySessionKey();
+    if (sessionKey) {
+      writeMemoryExtrasCache(sessionKey, { memoryBooks: nextBooks });
+    }
+    onUpdateMemory((prev) => ({
+      ...prev,
+      memoryBooks: nextBooks,
+    }));
+    setEditingBookId(null);
+  };
+
+  const handleDeleteMemoryBook = (id: string) => {
+    const nextBooks = memoryBooksList.filter((b) => b.id !== id);
+    const sessionKey = getLastActiveMemorySessionKey();
+    if (sessionKey) {
+      writeMemoryExtrasCache(sessionKey, { memoryBooks: nextBooks });
+    }
+    onUpdateMemory((prev) => ({
+      ...prev,
+      memoryBooks: nextBooks,
+    }));
+  };
+
   const summaryDirty = summaryDraft !== (memory.rollingSummary?.content || '');
 
   return (
@@ -885,7 +1087,7 @@ export function MemoryManagerPanel({
       )}
 
       {/* Sub-Tabs */}
-      <div className="grid grid-cols-3 gap-1.5 rounded-xl bg-[#0e1625]/85 p-1 ring-1 ring-inset ring-white/[0.07]">
+      <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5 rounded-xl bg-[#0e1625]/85 p-1 ring-1 ring-inset ring-white/[0.07]">
         {(
           [
             {
@@ -897,6 +1099,11 @@ export function MemoryManagerPanel({
               id: 'states',
               label: `Trạng thái (${memory.characterStates.length})`,
               icon: Activity,
+            },
+            {
+              id: 'rememory',
+              label: `ReMemory (${memoryBooksList.length})`,
+              icon: Sparkles,
             },
             {
               id: 'summary',
@@ -1762,7 +1969,302 @@ export function MemoryManagerPanel({
         </div>
       )}
 
-      {/* TAB 3: ROLLING SUMMARY */}
+      {/* TAB 3: REMEMORY CORE JOURNAL & AUTO MEMORY BOOKS */}
+      {activeTab === 'rememory' && (
+        <div className="space-y-3">
+          {/* Core Journal Editor */}
+          <div className="space-y-2.5 rounded-xl bg-[#111b2c]/85 p-3 ring-1 ring-inset ring-violet-400/20">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h4 className="text-xs font-bold text-violet-100">
+                  Sổ tay ReMemory cốt lõi (Core Journal)
+                </h4>
+                <p className="text-[11px] text-slate-400">
+                  Tự cập nhật mỗi 5 lượt hoặc khi chuyển cảnh · Luôn tiêm vào vùng ưu tiên cao nhất trước lượt AI.
+                  {resolvedCoreJournal.lastUpdatedTurn
+                    ? ` (Cập nhật tới Trang ${resolvedCoreJournal.lastUpdatedTurn})`
+                    : ''}
+                </p>
+              </div>
+              {rememorySavedNote && (
+                <span className="rounded-lg bg-emerald-500/15 px-2 py-1 text-[11px] font-semibold text-emerald-200 ring-1 ring-inset ring-emerald-400/25">
+                  {rememorySavedNote}
+                </span>
+              )}
+            </div>
+
+            <div className="grid gap-2.5 sm:grid-cols-2">
+              <label className="space-y-1">
+                <span className="block text-[11px] font-medium text-slate-300">
+                  Đồng hành &amp; Trạng thái (tối đa 8 dòng)
+                </span>
+                <textarea
+                  rows={3}
+                  value={journalCompanionsText}
+                  onChange={(e) => setJournalCompanionsText(e.target.value)}
+                  placeholder="Mỗi dòng 1 đồng hành (VD: Karin — đang đi cùng tới phủ thành)"
+                  className="w-full rounded-xl border border-white/[0.09] bg-[#0e1625]/85 p-2.5 text-xs leading-relaxed text-slate-100 placeholder:text-slate-500 focus:border-violet-400/75 focus:outline-none focus:ring-2 focus:ring-violet-400/20"
+                />
+              </label>
+
+              <label className="space-y-1">
+                <span className="block text-[11px] font-medium text-slate-300">
+                  Lời hứa &amp; Mục tiêu mở (tối đa 8 dòng)
+                </span>
+                <textarea
+                  rows={3}
+                  value={journalPromisesText}
+                  onChange={(e) => setJournalPromisesText(e.target.value)}
+                  placeholder="Mỗi dòng 1 lời hứa/giao kèo chưa hoàn thành"
+                  className="w-full rounded-xl border border-white/[0.09] bg-[#0e1625]/85 p-2.5 text-xs leading-relaxed text-slate-100 placeholder:text-slate-500 focus:border-violet-400/75 focus:outline-none focus:ring-2 focus:ring-violet-400/20"
+                />
+              </label>
+            </div>
+
+            <label className="block space-y-1">
+              <span className="block text-[11px] font-medium text-slate-300">
+                Dấu mốc cốt lõi toàn hành trình (tối đa 10–12 dòng)
+              </span>
+              <textarea
+                rows={4}
+                value={journalEventsText}
+                onChange={(e) => setJournalEventsText(e.target.value)}
+                placeholder="Mỗi dòng 1 sự kiện bước ngoặt đã diễn ra"
+                className="w-full rounded-xl border border-white/[0.09] bg-[#0e1625]/85 p-2.5 text-xs leading-relaxed text-slate-100 placeholder:text-slate-500 focus:border-violet-400/75 focus:outline-none focus:ring-2 focus:ring-violet-400/20"
+              />
+            </label>
+
+            <div className="flex flex-wrap items-center justify-end gap-1.5">
+              {(journalCompanionsText.trim() ||
+                journalPromisesText.trim() ||
+                journalEventsText.trim()) && (
+                <button
+                  type="button"
+                  onClick={handleClearCoreJournal}
+                  className="min-h-[30px] rounded-lg bg-rose-500/14 px-2.5 text-[11px] font-semibold text-rose-200 ring-1 ring-inset ring-rose-400/28 hover:bg-rose-500/22"
+                >
+                  Xóa ReMemory
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={handleSaveCoreJournal}
+                className="inline-flex min-h-[30px] items-center gap-1 rounded-lg bg-violet-500/18 px-3 text-[11px] font-semibold text-violet-100 ring-1 ring-inset ring-violet-400/35 hover:bg-violet-500/26"
+              >
+                <Check className="h-3 w-3" />
+                <span>Lưu Sổ tay ReMemory</span>
+              </button>
+            </div>
+          </div>
+
+          {/* Auto Memory Books Section */}
+          <div className="space-y-2 rounded-xl bg-[#111b2c]/85 p-3 ring-1 ring-inset ring-white/[0.08]">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h4 className="text-xs font-bold text-sky-100">
+                  Auto Memory Books ({memoryBooksList.length}/{MAX_AUTO_MEMORY_BOOKS})
+                </h4>
+                <p className="text-[11px] text-slate-400">
+                  Tự trích xuất từ các lượt cũ ngoài cửa sổ 10 lượt gần nhất; chỉ kích hoạt khi hành động hoặc lượt liền trước nhắc từ khóa.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setAddingBook((v) => !v)}
+                className="inline-flex min-h-[30px] items-center gap-1 rounded-lg bg-sky-500/16 px-2.5 text-[11px] font-semibold text-sky-100 ring-1 ring-inset ring-sky-400/30 hover:bg-sky-500/24"
+              >
+                <Plus className="h-3 w-3" />
+                <span>Thêm thẻ từ khóa</span>
+              </button>
+            </div>
+
+            {addingBook && (
+              <div className="space-y-2 rounded-xl bg-[#0e1625]/90 p-2.5 ring-1 ring-inset ring-sky-400/25">
+                <div className="grid gap-2 sm:grid-cols-2">
+                  <input
+                    type="text"
+                    value={newBookKeywordsText}
+                    onChange={(e) => setNewBookKeywordsText(e.target.value)}
+                    placeholder="Từ khóa kích hoạt (cách nhau dấu phẩy)"
+                    className="min-h-[34px] rounded-lg border border-white/[0.09] bg-[#0a111d] px-2.5 text-xs text-slate-100 placeholder:text-slate-500 focus:border-sky-400/75 focus:outline-none"
+                  />
+                  <input
+                    type="text"
+                    value={newBookWitnessesText}
+                    onChange={(e) => setNewBookWitnessesText(e.target.value)}
+                    placeholder="Nhân chứng / Witnesses (tùy chọn)"
+                    className="min-h-[34px] rounded-lg border border-white/[0.09] bg-[#0a111d] px-2.5 text-xs text-slate-100 placeholder:text-slate-500 focus:border-sky-400/75 focus:outline-none"
+                  />
+                </div>
+                <textarea
+                  rows={2}
+                  value={newBookContent}
+                  onChange={(e) => setNewBookContent(e.target.value)}
+                  placeholder="Nội dung súc tích 1–2 câu về NPC phụ, vật phẩm, địa điểm hoặc bí mật..."
+                  className="w-full rounded-lg border border-white/[0.09] bg-[#0a111d] p-2.5 text-xs text-slate-100 placeholder:text-slate-500 focus:border-sky-400/75 focus:outline-none"
+                />
+                <div className="flex justify-end gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setAddingBook(false)}
+                    className="min-h-[28px] rounded-lg bg-white/[0.06] px-2.5 text-[11px] font-semibold text-slate-300"
+                  >
+                    Hủy
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleAddMemoryBook}
+                    className="inline-flex min-h-[28px] items-center gap-1 rounded-lg bg-sky-500/20 px-2.5 text-[11px] font-semibold text-sky-100 ring-1 ring-inset ring-sky-400/35"
+                  >
+                    <Check className="h-3 w-3" />
+                    <span>Lưu thẻ</span>
+                  </button>
+                </div>
+              </div>
+            )}
+
+            <div className="relative">
+              <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-500" />
+              <input
+                type="text"
+                value={bookSearchQuery}
+                onChange={(e) => setBookSearchQuery(e.target.value)}
+                placeholder="Tìm theo từ khóa, nội dung hoặc nhân chứng..."
+                className="min-h-[34px] w-full rounded-xl border border-white/[0.08] bg-[#0e1625]/85 pl-8 pr-3 text-xs text-slate-100 placeholder:text-slate-500 focus:border-sky-400/70 focus:outline-none"
+              />
+            </div>
+
+            {filteredMemoryBooks.length === 0 ? (
+              <div className="rounded-xl bg-[#0e1625]/60 p-4 text-center text-xs text-slate-400">
+                {memoryBooksList.length === 0
+                  ? 'Chưa có thẻ Auto Memory Books nào (hệ thống tự trích xuất khi truyện vượt quá 10 lượt hoặc bạn có thể thêm thủ công).'
+                  : 'Không tìm thấy thẻ nào khớp từ khóa tìm kiếm.'}
+              </div>
+            ) : (
+              <div className="max-h-72 space-y-2 overflow-y-auto pr-0.5">
+                {filteredMemoryBooks.map((book) => {
+                  const isEditing = editingBookId === book.id;
+                  if (isEditing) {
+                    return (
+                      <div
+                        key={book.id}
+                        className="space-y-2 rounded-xl bg-[#0e1625]/95 p-2.5 ring-1 ring-inset ring-sky-400/35"
+                      >
+                        <div className="grid gap-2 sm:grid-cols-2">
+                          <input
+                            type="text"
+                            value={editBookKeywordsText}
+                            onChange={(e) =>
+                              setEditBookKeywordsText(e.target.value)
+                            }
+                            placeholder="Từ khóa (cách nhau dấu phẩy)"
+                            className="min-h-[32px] rounded-lg border border-white/[0.09] bg-[#0a111d] px-2.5 text-xs text-slate-100"
+                          />
+                          <input
+                            type="text"
+                            value={editBookWitnessesText}
+                            onChange={(e) =>
+                              setEditBookWitnessesText(e.target.value)
+                            }
+                            placeholder="Nhân chứng (tùy chọn)"
+                            className="min-h-[32px] rounded-lg border border-white/[0.09] bg-[#0a111d] px-2.5 text-xs text-slate-100"
+                          />
+                        </div>
+                        <textarea
+                          rows={2}
+                          value={editBookContent}
+                          onChange={(e) => setEditBookContent(e.target.value)}
+                          className="w-full rounded-lg border border-white/[0.09] bg-[#0a111d] p-2 text-xs text-slate-100"
+                        />
+                        <div className="flex justify-end gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => setEditingBookId(null)}
+                            className="min-h-[28px] rounded-lg bg-white/[0.06] px-2.5 text-[11px] font-semibold text-slate-300"
+                          >
+                            Hủy
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleSaveEditMemoryBook(book.id)}
+                            className="inline-flex min-h-[28px] items-center gap-1 rounded-lg bg-sky-500/20 px-2.5 text-[11px] font-semibold text-sky-100"
+                          >
+                            <Check className="h-3 w-3" />
+                            <span>Lưu</span>
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  }
+
+                  return (
+                    <div
+                      key={book.id}
+                      className="space-y-1.5 rounded-xl bg-[#0e1625]/75 p-2.5 ring-1 ring-inset ring-white/[0.07]"
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="flex flex-wrap items-center gap-1">
+                          {typeof book.turnIndex === 'number' && (
+                            <span className="rounded-md bg-white/[0.07] px-1.5 py-0.5 text-[10px] font-semibold text-slate-300 tabular-nums">
+                              Trang {book.turnIndex + 1}
+                            </span>
+                          )}
+                          {book.keywords.map((kw, kwIdx) => (
+                            <span
+                              key={`${book.id}_kw_${kwIdx}`}
+                              className="rounded-md bg-sky-500/14 px-1.5 py-0.5 text-[10px] font-semibold text-sky-200 ring-1 ring-inset ring-sky-400/25"
+                            >
+                              {kw}
+                            </span>
+                          ))}
+                        </div>
+                        <div className="flex shrink-0 items-center gap-1">
+                          <button
+                            type="button"
+                            aria-label="Sửa thẻ từ khóa"
+                            onClick={() => {
+                              setEditingBookId(book.id);
+                              setEditBookKeywordsText(book.keywords.join(', '));
+                              setEditBookWitnessesText(
+                                (book.witnesses || []).join(', '),
+                              );
+                              setEditBookContent(book.content);
+                            }}
+                            className="rounded-lg p-1 text-slate-400 hover:bg-white/[0.08] hover:text-slate-100"
+                          >
+                            <Pencil className="h-3.5 w-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            aria-label="Xóa thẻ từ khóa"
+                            onClick={() => handleDeleteMemoryBook(book.id)}
+                            className="rounded-lg p-1 text-slate-400 hover:bg-rose-500/15 hover:text-rose-200"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
+                      </div>
+
+                      <p className="text-xs leading-relaxed text-slate-200">
+                        {book.content}
+                      </p>
+
+                      {book.witnesses && book.witnesses.length > 0 && (
+                        <div className="flex flex-wrap items-center gap-1 text-[10px] text-amber-200/90">
+                          <Users className="h-3 w-3 shrink-0" />
+                          <span>Nhân chứng: {book.witnesses.join(', ')}</span>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* TAB 4: ROLLING SUMMARY */}
       {activeTab === 'summary' && (
         <div className="space-y-2.5">
           <div className="flex flex-wrap items-center justify-between gap-1.5">

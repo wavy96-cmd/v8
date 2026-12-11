@@ -1,11 +1,14 @@
 import type {
+  AutoMemoryBookEntry,
   CharacterStateSnapshot,
+  CoreJournalState,
   MemoryArcStatus,
   MemoryEntry,
   MemoryEntryCategory,
   MemoryEntrySource,
   MemoryImportance,
   MemoryManagerConfig,
+  Turn,
 } from '../types/ark';
 import {
   cleanAndDeduplicateCharacterStates,
@@ -1269,3 +1272,769 @@ export function buildLongTermMemoryContextBlock(params: {
 
   return sections.join('\n\n');
 }
+
+// ============================================================================
+// LAYER 1B: REMEMORY (CORE JOURNAL)
+// ============================================================================
+
+export const MAX_CORE_JOURNAL_COMPANIONS = 8;
+export const MAX_CORE_JOURNAL_PROMISES = 8;
+export const MAX_CORE_JOURNAL_EVENTS = 12;
+
+export function createEmptyCoreJournal(): CoreJournalState {
+  return {
+    companions: [],
+    active_promises: [],
+    key_events: [],
+    lastUpdatedTurn: 0,
+    updatedAt: 0,
+  };
+}
+
+function sanitizeCoreJournalLineList(
+  raw: unknown,
+  maxItems: number,
+  maxChars = 180,
+): string[] {
+  if (!Array.isArray(raw)) return [];
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const item of raw) {
+    const clean = trimClean(String(item || ''), maxChars);
+    if (clean.length < 3) continue;
+    const key = normalizeMemoryTextKey(clean);
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    out.push(clean);
+    if (out.length >= maxItems) break;
+  }
+  return out;
+}
+
+export function sanitizeCoreJournal(
+  raw?: Partial<CoreJournalState> | null,
+): CoreJournalState {
+  if (!raw || typeof raw !== 'object') {
+    return createEmptyCoreJournal();
+  }
+  return {
+    companions: sanitizeCoreJournalLineList(
+      raw.companions,
+      MAX_CORE_JOURNAL_COMPANIONS,
+      140,
+    ),
+    active_promises: sanitizeCoreJournalLineList(
+      raw.active_promises,
+      MAX_CORE_JOURNAL_PROMISES,
+      170,
+    ),
+    key_events: sanitizeCoreJournalLineList(
+      raw.key_events,
+      MAX_CORE_JOURNAL_EVENTS,
+      190,
+    ),
+    lastUpdatedTurn:
+      typeof raw.lastUpdatedTurn === 'number' &&
+      Number.isFinite(raw.lastUpdatedTurn)
+        ? Math.max(0, Math.floor(raw.lastUpdatedTurn))
+        : 0,
+    updatedAt:
+      typeof raw.updatedAt === 'number' && Number.isFinite(raw.updatedAt)
+        ? raw.updatedAt
+        : 0,
+  };
+}
+
+export function hasCoreJournalContent(
+  journal?: Partial<CoreJournalState> | null,
+): boolean {
+  if (!journal) return false;
+  return Boolean(
+    (journal.companions && journal.companions.length > 0) ||
+      (journal.active_promises && journal.active_promises.length > 0) ||
+      (journal.key_events && journal.key_events.length > 0),
+  );
+}
+
+export function buildCoreJournalPromptBlock(
+  journal?: Partial<CoreJournalState> | null,
+): string {
+  const clean = sanitizeCoreJournal(journal);
+  if (!hasCoreJournalContent(clean)) return '';
+  const parts: string[] = [
+    '[SỔ TAY REMEMORY CỐT LÕI (CORE JOURNAL — TRÍ NHỚ CHỦ CHỐT TỰ CẬP NHẬT)]',
+  ];
+  if (clean.companions.length > 0) {
+    parts.push(
+      `• Nhân vật đồng hành & trạng thái hiện tại:\n${clean.companions
+        .map((c) => `  - ${c}`)
+        .join('\n')}`,
+    );
+  }
+  if (clean.active_promises.length > 0) {
+    parts.push(
+      `• Lời hứa, giao kèo & mục tiêu đang mở:\n${clean.active_promises
+        .map((p) => `  - ${p}`)
+        .join('\n')}`,
+    );
+  }
+  if (clean.key_events.length > 0) {
+    parts.push(
+      `• Dấu mốc cốt lõi đã diễn ra:\n${clean.key_events
+        .map((e) => `  - ${e}`)
+        .join('\n')}`,
+    );
+  }
+  return parts.join('\n');
+}
+
+// ============================================================================
+// LAYER 2: AUTO MEMORY BOOKS (DYNAMIC KEYWORD-TRIGGERED LOREBOOK)
+// ============================================================================
+
+export const MAX_AUTO_MEMORY_BOOKS = 120;
+export const MAX_BOOK_KEYWORDS = 8;
+export const MAX_BOOK_CONTENT_CHARS = 320;
+
+export function sanitizeAutoMemoryBookEntry(
+  raw: Partial<AutoMemoryBookEntry> | null | undefined,
+  fallbackIdx = 0,
+): AutoMemoryBookEntry | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const content = trimClean(String(raw.content || ''), MAX_BOOK_CONTENT_CHARS);
+  if (content.length < 6) return null;
+
+  const rawKeywords = Array.isArray(raw.keywords) ? raw.keywords : [];
+  const kwSeen = new Set<string>();
+  const keywords: string[] = [];
+  for (const kw of rawKeywords) {
+    const cleanKw = String(kw || '')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, 48);
+    const norm = normalizeMemoryTextKey(cleanKw);
+    if (norm.length < 2 || kwSeen.has(norm)) continue;
+    kwSeen.add(norm);
+    keywords.push(cleanKw);
+    if (keywords.length >= MAX_BOOK_KEYWORDS) break;
+  }
+
+  if (keywords.length === 0) {
+    for (const tok of tokenizeKeywords(content).slice(0, 5)) {
+      if (!kwSeen.has(tok)) {
+        kwSeen.add(tok);
+        keywords.push(tok);
+      }
+    }
+  }
+  if (keywords.length === 0) return null;
+
+  const witnesses = sanitizeEntityList(
+    Array.isArray(raw.witnesses) ? raw.witnesses : [],
+    MAX_WITNESSES_PER_ENTRY,
+  );
+  const turnIndex =
+    typeof raw.turnIndex === 'number' && Number.isFinite(raw.turnIndex)
+      ? Math.max(0, Math.floor(raw.turnIndex))
+      : undefined;
+  const id =
+    String(raw.id || '').trim() ||
+    `mbook_${turnIndex ?? fallbackIdx}_${normalizeMemoryTextKey(keywords[0]).slice(0, 18) || fallbackIdx}`;
+
+  return {
+    id,
+    keywords,
+    content,
+    ...(witnesses.length ? { witnesses } : {}),
+    ...(typeof turnIndex === 'number' ? { turnIndex } : {}),
+    updatedAt:
+      typeof raw.updatedAt === 'number' && Number.isFinite(raw.updatedAt)
+        ? raw.updatedAt
+        : Date.now(),
+  };
+}
+
+export function sanitizeAutoMemoryBooks(
+  rawList: unknown,
+): AutoMemoryBookEntry[] {
+  if (!Array.isArray(rawList)) return [];
+  const out: AutoMemoryBookEntry[] = [];
+  const seenIds = new Set<string>();
+  const seenContentKeys = new Set<string>();
+  for (let i = 0; i < rawList.length; i += 1) {
+    const item = sanitizeAutoMemoryBookEntry(
+      rawList[i] as Partial<AutoMemoryBookEntry>,
+      i,
+    );
+    if (!item) continue;
+    const contentKey = normalizeMemoryTextKey(item.content).slice(0, 120);
+    if (seenIds.has(item.id) || (contentKey && seenContentKeys.has(contentKey))) {
+      continue;
+    }
+    seenIds.add(item.id);
+    if (contentKey) seenContentKeys.add(contentKey);
+    out.push(item);
+    if (out.length >= MAX_AUTO_MEMORY_BOOKS) break;
+  }
+  return out;
+}
+
+export function mergeAutoMemoryBooks(
+  existing: AutoMemoryBookEntry[] | undefined,
+  incoming: AutoMemoryBookEntry[] | undefined,
+): AutoMemoryBookEntry[] {
+  const combined = [...(existing || []), ...(incoming || [])];
+  const byKey = new Map<string, AutoMemoryBookEntry>();
+  for (let i = 0; i < combined.length; i += 1) {
+    const clean = sanitizeAutoMemoryBookEntry(combined[i], i);
+    if (!clean) continue;
+    const contentKey = normalizeMemoryTextKey(clean.content).slice(0, 96);
+    const dedupKey = clean.id.startsWith('mbook_manual_')
+      ? clean.id
+      : contentKey || clean.id;
+    const prev = byKey.get(dedupKey);
+    if (!prev) {
+      byKey.set(dedupKey, clean);
+    } else {
+      const mergedKw = Array.from(
+        new Set([...prev.keywords, ...clean.keywords]),
+      ).slice(0, MAX_BOOK_KEYWORDS);
+      const mergedWit = sanitizeEntityList(
+        [...(prev.witnesses || []), ...(clean.witnesses || [])],
+        MAX_WITNESSES_PER_ENTRY,
+      );
+      byKey.set(dedupKey, {
+        ...prev,
+        ...clean,
+        keywords: mergedKw,
+        ...(mergedWit.length ? { witnesses: mergedWit } : {}),
+        updatedAt: Math.max(prev.updatedAt || 0, clean.updatedAt || 0),
+      });
+    }
+  }
+  return Array.from(byKey.values())
+    .sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0))
+    .slice(0, MAX_AUTO_MEMORY_BOOKS);
+}
+
+/**
+ * Ultra-lightweight deterministic fallback card extractor when a turn drops outside
+ * the 10-turn raw sliding window and AI utility model is skipped or unavailable.
+ */
+export function extractLocalMemoryBooksFromTurns(options: {
+  turns: Turn[];
+  fromTurnIndex: number;
+  toTurnIndexInclusive: number;
+  knownNames?: string[];
+}): AutoMemoryBookEntry[] {
+  const { turns, fromTurnIndex, toTurnIndexInclusive, knownNames = [] } = options;
+  const results: AutoMemoryBookEntry[] = [];
+  const safeFrom = Math.max(0, fromTurnIndex);
+  const safeTo = Math.min(turns.length - 1, toTurnIndexInclusive);
+  for (let i = safeFrom; i <= safeTo; i += 1) {
+    const t = turns[i];
+    if (!t) continue;
+    const rawAssistant = String(t.assistant || '')
+      .replace(/<(scene_audit|lk_cot|lk_mind|wave_mind|lk_parallel|wave_parallel|UpdateVariable|mvu_state|lk_choices|visual_memory|story_image_prompts)\b[^>]*>[\s\S]*?<\/\1>/gi, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+    const rawUser = String(t.user || '').replace(/\s+/g, ' ').trim();
+    if (!rawUser && !rawAssistant) continue;
+    const combined = `${rawUser} ${rawAssistant}`.trim();
+    const mentioned = detectMentionedEntities(combined, knownNames, 5);
+    const capitalizedMatches = combined.match(/\b[\p{Lu}][\p{L}0-9_-]{1,22}(?:\s+[\p{Lu}][\p{L}0-9_-]{1,22}){0,2}\b/gu) || [];
+    const candidateKeywords = Array.from(
+      new Set([
+        ...mentioned,
+        ...capitalizedMatches
+          .map((s) => s.trim())
+          .filter((s) => s.length >= 3 && s.length <= 32),
+        ...tokenizeKeywords(rawUser).slice(0, 4),
+      ]),
+    ).slice(0, MAX_BOOK_KEYWORDS);
+    if (!candidateKeywords.length) continue;
+
+    const snippet = trimClean(
+      [
+        rawUser ? `Hành động: ${trimClean(rawUser, 100)}` : '',
+        rawAssistant ? trimClean(rawAssistant, 200) : '',
+      ]
+        .filter(Boolean)
+        .join(' · '),
+      MAX_BOOK_CONTENT_CHARS,
+    );
+    const entry = sanitizeAutoMemoryBookEntry(
+      {
+        id: `mbook_turn_${i}`,
+        keywords: candidateKeywords,
+        content: `[Trang ${i + 1}] ${snippet}`,
+        witnesses: mentioned,
+        turnIndex: i,
+        updatedAt: Date.now(),
+      },
+      i,
+    );
+    if (entry) results.push(entry);
+  }
+  return results;
+}
+
+export function matchAutoMemoryBooks(
+  books: AutoMemoryBookEntry[] | undefined,
+  queryText: string,
+  maxItems = 6,
+): AutoMemoryBookEntry[] {
+  const list = Array.isArray(books) ? books : [];
+  if (!list.length) return [];
+  const normQuery = ` ${normalizeMemoryTextKey(queryText)} `;
+  if (normQuery.trim().length < 2) return [];
+
+  const scored: Array<{ entry: AutoMemoryBookEntry; score: number }> = [];
+  for (const entry of list) {
+    if (!entry || !Array.isArray(entry.keywords) || !entry.content) continue;
+    let hits = 0;
+    for (const kw of entry.keywords) {
+      const normKw = normalizeMemoryTextKey(kw);
+      if (normKw.length < 2) continue;
+      if (
+        normQuery.includes(` ${normKw} `) ||
+        (normKw.length >= 4 && normQuery.includes(normKw))
+      ) {
+        hits += normKw.includes(' ') ? 2 : 1;
+      }
+    }
+    if (hits > 0) {
+      const recencyBonus =
+        typeof entry.turnIndex === 'number' ? entry.turnIndex * 0.001 : 0;
+      scored.push({ entry, score: hits + recencyBonus });
+    }
+  }
+
+  return scored
+    .sort((a, b) => b.score - a.score)
+    .slice(0, maxItems)
+    .map((s) => s.entry);
+}
+
+export function buildAutoMemoryBooksPromptBlock(
+  matchedBooks: AutoMemoryBookEntry[],
+): string {
+  if (!matchedBooks || !matchedBooks.length) return '';
+  const lines = matchedBooks.map((b) => {
+    const pageTag =
+      typeof b.turnIndex === 'number' ? `[Trang ${b.turnIndex + 1}] ` : '';
+    const witnessTag =
+      b.witnesses && b.witnesses.length > 0
+        ? ` (witnesses: [${b.witnesses.join(', ')}])`
+        : '';
+    return `- [${b.keywords.slice(0, 4).join(', ')}] ${pageTag}${b.content}${witnessTag}`;
+  });
+  return [
+    '[AUTO MEMORY BOOKS — HỒ SƠ KÍCH HOẠT TỪ KHÓA TỪ CÁC LƯỢT CŨ]',
+    '(Các thẻ dữ kiện về nhân vật phụ, vật phẩm, địa điểm hoặc bí mật khớp với hành động & bối cảnh hiện tại):',
+    ...lines,
+  ].join('\n');
+}
+
+// ============================================================================
+// LAYER 3: BROWSER VECTOR RAG (INDEXEDDB + COSINE SIMILARITY + FALLBACK)
+// ============================================================================
+
+export interface VectorMemoryRecord {
+  id: string;
+  sessionKey: string;
+  text: string;
+  vector: number[];
+  witnesses?: string[];
+  turnIndex?: number;
+  updatedAt: number;
+}
+
+export interface VectorMemorySearchHit {
+  id: string;
+  text: string;
+  score: number;
+  source: 'vector' | 'keyword';
+  witnesses?: string[];
+  turnIndex?: number;
+}
+
+const VECTOR_RAG_DB_NAME = 'ark_lite_vector_rag_v1';
+const VECTOR_RAG_STORE_NAME = 'vectors';
+const VECTOR_RAG_DB_VERSION = 1;
+const MAX_VECTORS_PER_SESSION = 240;
+
+const memoryFallbackVectorStore = new Map<string, VectorMemoryRecord>();
+
+export function cosineSimilarity(a: number[], b: number[]): number {
+  if (!Array.isArray(a) || !Array.isArray(b) || a.length === 0 || a.length !== b.length) {
+    return 0;
+  }
+  let dot = 0;
+  let normA = 0;
+  let normB = 0;
+  for (let i = 0; i < a.length; i += 1) {
+    const va = a[i];
+    const vb = b[i];
+    if (!Number.isFinite(va) || !Number.isFinite(vb)) return 0;
+    dot += va * vb;
+    normA += va * va;
+    normB += vb * vb;
+  }
+  if (normA <= 0 || normB <= 0) return 0;
+  return dot / (Math.sqrt(normA) * Math.sqrt(normB));
+}
+
+export function keywordOverlapScore(queryText: string, docText: string): number {
+  const qTokens = tokenizeKeywords(queryText);
+  if (!qTokens.length) return 0;
+  const normDoc = ` ${normalizeMemoryTextKey(docText)} `;
+  if (normDoc.trim().length < 2) return 0;
+  const docTokenSet = new Set(tokenizeKeywords(docText));
+  let matched = 0;
+  for (const tok of qTokens) {
+    if (docTokenSet.has(tok) || normDoc.includes(` ${tok} `)) {
+      matched += 1;
+    }
+  }
+  if (!matched) return 0;
+  const recall = matched / Math.min(qTokens.length, 8);
+  const jaccardBonus =
+    docTokenSet.size > 0 ? matched / (qTokens.length + docTokenSet.size - matched) : 0;
+  return Math.min(1, recall * 0.78 + jaccardBonus * 0.22);
+}
+
+function openVectorRagDatabase(): Promise<IDBDatabase | null> {
+  if (typeof indexedDB === 'undefined') return Promise.resolve(null);
+  return new Promise((resolve) => {
+    try {
+      const req = indexedDB.open(VECTOR_RAG_DB_NAME, VECTOR_RAG_DB_VERSION);
+      req.onupgradeneeded = () => {
+        const db = req.result;
+        if (!db.objectStoreNames.contains(VECTOR_RAG_STORE_NAME)) {
+          const store = db.createObjectStore(VECTOR_RAG_STORE_NAME, {
+            keyPath: 'id',
+          });
+          store.createIndex('sessionKey', 'sessionKey', { unique: false });
+        }
+      };
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => resolve(null);
+      req.onblocked = () => resolve(null);
+    } catch {
+      resolve(null);
+    }
+  });
+}
+
+export async function getSessionVectorMemoryRecords(
+  sessionKey: string,
+): Promise<VectorMemoryRecord[]> {
+  const cleanSession = String(sessionKey || '').trim();
+  if (!cleanSession) return [];
+
+  const db = await openVectorRagDatabase();
+  if (!db) {
+    return Array.from(memoryFallbackVectorStore.values()).filter(
+      (r) => r.sessionKey === cleanSession,
+    );
+  }
+
+  return new Promise((resolve) => {
+    try {
+      const tx = db.transaction(VECTOR_RAG_STORE_NAME, 'readonly');
+      const store = tx.objectStore(VECTOR_RAG_STORE_NAME);
+      const index = store.index('sessionKey');
+      const req = index.getAll(cleanSession);
+      req.onsuccess = () => {
+        const rows = Array.isArray(req.result)
+          ? (req.result as VectorMemoryRecord[])
+          : [];
+        resolve(rows);
+      };
+      req.onerror = () => resolve([]);
+    } catch {
+      resolve([]);
+    }
+  });
+}
+
+export async function upsertVectorMemoryRecords(
+  records: VectorMemoryRecord[],
+): Promise<void> {
+  const valid = (records || []).filter(
+    (r) => r && r.id && r.sessionKey && r.text && r.text.trim().length >= 8,
+  );
+  if (!valid.length) return;
+
+  for (const rec of valid) {
+    memoryFallbackVectorStore.set(rec.id, rec);
+  }
+
+  const db = await openVectorRagDatabase();
+  if (!db) return;
+
+  await new Promise<void>((resolve) => {
+    try {
+      const tx = db.transaction(VECTOR_RAG_STORE_NAME, 'readwrite');
+      const store = tx.objectStore(VECTOR_RAG_STORE_NAME);
+      for (const rec of valid) {
+        store.put(rec);
+      }
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => resolve();
+      tx.onabort = () => resolve();
+    } catch {
+      resolve();
+    }
+  });
+
+  // Keep per-session IndexedDB storage compact for mobile devices
+  try {
+    const sessionKey = valid[0].sessionKey;
+    const allForSession = await getSessionVectorMemoryRecords(sessionKey);
+    if (allForSession.length > MAX_VECTORS_PER_SESSION) {
+      const sorted = [...allForSession].sort(
+        (a, b) => (b.updatedAt || 0) - (a.updatedAt || 0),
+      );
+      const toDelete = sorted.slice(MAX_VECTORS_PER_SESSION);
+      const tx = db.transaction(VECTOR_RAG_STORE_NAME, 'readwrite');
+      const store = tx.objectStore(VECTOR_RAG_STORE_NAME);
+      for (const oldRec of toDelete) {
+        store.delete(oldRec.id);
+        memoryFallbackVectorStore.delete(oldRec.id);
+      }
+    }
+  } catch {
+    // ignore cleanup failure
+  }
+}
+
+export function searchVectorMemoriesLocally(options: {
+  records: VectorMemoryRecord[];
+  queryVector?: number[] | null;
+  queryText: string;
+  minCosine?: number;
+  topK?: number;
+}): VectorMemorySearchHit[] {
+  const {
+    records,
+    queryVector,
+    queryText,
+    minCosine = 0.65,
+    topK = 3,
+  } = options;
+  if (!records || !records.length) return [];
+
+  const qVec = Array.isArray(queryVector) ? queryVector : [];
+  if (qVec.length > 0) {
+    const vectorHits: VectorMemorySearchHit[] = [];
+    for (const rec of records) {
+      if (!Array.isArray(rec.vector) || rec.vector.length !== qVec.length) {
+        continue;
+      }
+      const sim = cosineSimilarity(qVec, rec.vector);
+      if (sim >= minCosine) {
+        vectorHits.push({
+          id: rec.id,
+          text: rec.text,
+          score: sim,
+          source: 'vector',
+          witnesses: rec.witnesses,
+          turnIndex: rec.turnIndex,
+        });
+      }
+    }
+    if (vectorHits.length > 0) {
+      return vectorHits.sort((a, b) => b.score - a.score).slice(0, topK);
+    }
+  }
+
+  // Graceful lightweight TypeScript keyword-overlap fallback when embedContent is unavailable or empty
+  const kwHits: VectorMemorySearchHit[] = [];
+  for (const rec of records) {
+    const score = keywordOverlapScore(queryText, rec.text);
+    if (score >= 0.24) {
+      kwHits.push({
+        id: rec.id,
+        text: rec.text,
+        score,
+        source: 'keyword',
+        witnesses: rec.witnesses,
+        turnIndex: rec.turnIndex,
+      });
+    }
+  }
+  return kwHits.sort((a, b) => b.score - a.score).slice(0, topK);
+}
+
+export function buildVectorRagPromptBlock(hits: VectorMemorySearchHit[]): string {
+  if (!hits || !hits.length) return '';
+  const lines = hits.slice(0, 3).map((h, idx) => {
+    const pageTag =
+      typeof h.turnIndex === 'number' ? `[Trang ${h.turnIndex + 1}] ` : '';
+    const witnessTag =
+      h.witnesses && h.witnesses.length > 0
+        ? ` · witnesses: [${h.witnesses.join(', ')}]`
+        : '';
+    const pct = Math.round(h.score * 100);
+    const kind = h.source === 'vector' ? `Ngữ nghĩa ${pct}%` : `Khớp khóa ${pct}%`;
+    return `${idx + 1}. (${kind}) ${pageTag}${trimClean(h.text, 280)}${witnessTag}`;
+  });
+  return [
+    '[KÝ ỨC NGỮ NGHĨA DÀI HẠN ĐƯỢC TRUY XUẤT (BROWSER VECTOR RAG · TOP 3)]',
+    '(Các sự kiện cũ nhất có liên quan trực tiếp tới hành động/câu hỏi hiện tại):',
+    ...lines,
+  ].join('\n');
+}
+
+// ============================================================================
+// BACKGROUND MEMORY EXTRAS CACHE (BRIDGES ASYNC API.TS UPDATES -> PROMPT & UI)
+// ============================================================================
+
+const MEMORY_EXTRAS_STORAGE_PREFIX = 'ark_mem_extras_v1::';
+const LAST_ACTIVE_MEM_SESSION_STORAGE_KEY = 'ark_last_mem_session_key_v1';
+
+export interface MemoryExtrasCachePayload {
+  coreJournal?: CoreJournalState;
+  memoryBooks?: AutoMemoryBookEntry[];
+  memoryBooksLastTurn?: number;
+  updatedAt: number;
+}
+
+export function setLastActiveMemorySessionKey(sessionKey: string): void {
+  const clean = String(sessionKey || '').trim();
+  if (!clean || typeof window === 'undefined') return;
+  try {
+    window.sessionStorage?.setItem(LAST_ACTIVE_MEM_SESSION_STORAGE_KEY, clean);
+    window.localStorage?.setItem(LAST_ACTIVE_MEM_SESSION_STORAGE_KEY, clean);
+  } catch {
+    // ignore storage errors
+  }
+}
+
+export function getLastActiveMemorySessionKey(): string {
+  if (typeof window === 'undefined') return '';
+  try {
+    return (
+      window.sessionStorage?.getItem(LAST_ACTIVE_MEM_SESSION_STORAGE_KEY) ||
+      window.localStorage?.getItem(LAST_ACTIVE_MEM_SESSION_STORAGE_KEY) ||
+      ''
+    );
+  } catch {
+    return '';
+  }
+}
+
+export function readMemoryExtrasCache(
+  sessionKey: string,
+): MemoryExtrasCachePayload | null {
+  const cleanKey = String(sessionKey || '').trim();
+  if (!cleanKey || typeof window === 'undefined' || !window.localStorage) {
+    return null;
+  }
+  try {
+    const raw = window.localStorage.getItem(
+      `${MEMORY_EXTRAS_STORAGE_PREFIX}${cleanKey}`,
+    );
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<MemoryExtrasCachePayload>;
+    return {
+      coreJournal: parsed.coreJournal
+        ? sanitizeCoreJournal(parsed.coreJournal)
+        : undefined,
+      memoryBooks: Array.isArray(parsed.memoryBooks)
+        ? sanitizeAutoMemoryBooks(parsed.memoryBooks)
+        : undefined,
+      memoryBooksLastTurn:
+        typeof parsed.memoryBooksLastTurn === 'number' &&
+        Number.isFinite(parsed.memoryBooksLastTurn)
+          ? Math.max(0, Math.floor(parsed.memoryBooksLastTurn))
+          : undefined,
+      updatedAt:
+        typeof parsed.updatedAt === 'number' ? parsed.updatedAt : Date.now(),
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function writeMemoryExtrasCache(
+  sessionKey: string,
+  patch: Partial<MemoryExtrasCachePayload>,
+): MemoryExtrasCachePayload {
+  const cleanKey = String(sessionKey || '').trim();
+  const prev = cleanKey ? readMemoryExtrasCache(cleanKey) : null;
+  const next: MemoryExtrasCachePayload = {
+    coreJournal: patch.coreJournal
+      ? sanitizeCoreJournal(patch.coreJournal)
+      : prev?.coreJournal,
+    memoryBooks:
+      patch.memoryBooks !== undefined
+        ? sanitizeAutoMemoryBooks(patch.memoryBooks)
+        : prev?.memoryBooks,
+    memoryBooksLastTurn:
+      typeof patch.memoryBooksLastTurn === 'number'
+        ? Math.max(prev?.memoryBooksLastTurn || 0, patch.memoryBooksLastTurn)
+        : prev?.memoryBooksLastTurn,
+    updatedAt: Date.now(),
+  };
+
+  if (cleanKey && typeof window !== 'undefined' && window.localStorage) {
+    setLastActiveMemorySessionKey(cleanKey);
+    try {
+      window.localStorage.setItem(
+        `${MEMORY_EXTRAS_STORAGE_PREFIX}${cleanKey}`,
+        JSON.stringify(next),
+      );
+    } catch {
+      // ignore quota limits on mobile
+    }
+  }
+  return next;
+}
+
+export function mergeMemoryWithExtrasCache(
+  memory: MemoryManagerConfig,
+  sessionKey?: string,
+): MemoryManagerConfig {
+  const resolvedKey = sessionKey || getLastActiveMemorySessionKey();
+  const cached = resolvedKey ? readMemoryExtrasCache(resolvedKey) : null;
+  if (!cached) return memory;
+
+  const stateJournal = memory.coreJournal
+    ? sanitizeCoreJournal(memory.coreJournal)
+    : undefined;
+  const cacheJournal = cached.coreJournal;
+  let mergedJournal = stateJournal;
+  if (
+    cacheJournal &&
+    hasCoreJournalContent(cacheJournal) &&
+    (!stateJournal ||
+      !hasCoreJournalContent(stateJournal) ||
+      (cacheJournal.updatedAt || 0) > (stateJournal.updatedAt || 0))
+  ) {
+    mergedJournal = cacheJournal;
+  }
+
+  const stateBooks = sanitizeAutoMemoryBooks(memory.memoryBooks);
+  const cacheBooks = cached.memoryBooks || [];
+  const mergedBooks =
+    cacheBooks.length > 0
+      ? mergeAutoMemoryBooks(stateBooks, cacheBooks)
+      : stateBooks;
+  const mergedLastBookTurn = Math.max(
+    memory.memoryBooksLastTurn || 0,
+    cached.memoryBooksLastTurn || 0,
+  );
+
+  return {
+    ...memory,
+    ...(mergedJournal ? { coreJournal: mergedJournal } : {}),
+    ...(mergedBooks.length ? { memoryBooks: mergedBooks } : {}),
+    ...(mergedLastBookTurn > 0
+      ? { memoryBooksLastTurn: mergedLastBookTurn }
+      : {}),
+  };
+}
+

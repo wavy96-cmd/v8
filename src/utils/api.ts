@@ -8,12 +8,14 @@ import {
   type ApocalypseSubMode,
   type AppConfig,
   type ArkState,
+  type AutoMemoryBookEntry,
   type CharacterIdentityLock,
   type CharacterPortrait,
   type CharacterStateSnapshot,
   type ComfyUiNodeMapping,
   type CompanionNpc,
   type CompanionProfile,
+  type CoreJournalState,
   type CultivationRankingBoard,
   type CultivationRankingEntry,
   type CustomImageFormatMode,
@@ -263,14 +265,31 @@ import {
 } from './cultivation';
 import {
   buildActiveArcsPromptBlock,
+  buildAutoMemoryBooksPromptBlock,
+  buildCoreJournalPromptBlock,
   buildLongTermMemoryContextBlock,
+  buildVectorRagPromptBlock,
   DEFAULT_MEMORY_ARC,
   detectMentionedEntities,
+  extractLocalMemoryBooksFromTurns,
   extractMemoryKeywords,
+  getSessionVectorMemoryRecords,
+  hasCoreJournalContent,
+  matchAutoMemoryBooks,
   MAX_WITNESSES_PER_ENTRY,
+  mergeAutoMemoryBooks,
+  mergeMemoryWithExtrasCache,
   normalizeMemoryArcName,
   normalizeMemoryArcStatus,
+  sanitizeAutoMemoryBooks,
+  sanitizeCoreJournal,
   sanitizeEntityList,
+  searchVectorMemoriesLocally,
+  setLastActiveMemorySessionKey,
+  upsertVectorMemoryRecords,
+  writeMemoryExtrasCache,
+  type VectorMemoryRecord,
+  type VectorMemorySearchHit,
 } from './longTermMemory';
 import { buildShowbizPovContextBlock } from './showbizPovContext';
 import { isLegacyPoisonedImagePromptTemplate } from './embeddedPresets';
@@ -1791,10 +1810,15 @@ export function estimateMessagesListTokens(msgs: ChatMessage[]): number {
 export function buildMessagesPayload(
   state: ArkState,
   turnIndex: number,
+  options?: { vectorRagHits?: VectorMemorySearchHit[] },
 ): ChatMessage[] {
   const msgs: ChatMessage[] = [];
   const contextBudgetTokens = resolveEffectiveContextSize(state.config);
+  const memSessionKey = getMemorySessionKey(state);
+  setLastActiveMemorySessionKey(memSessionKey);
   let auxMemoryMsgIdx = -1;
+  let auxMemoryBooksMsgIdx = -1;
+  let auxVectorRagMsgIdx = -1;
   let auxChronicleMsgIdx = -1;
   let auxPortraitsMsgIdx = -1;
   const historyMsgEntries: Array<{
@@ -2530,7 +2554,9 @@ export function buildMessagesPayload(
   }
 
   // Inject Story Timeline & Clock Tracker context (always independent of real system wall-clock)
-  const memCfg = state.memory;
+  const memCfg = state.memory
+    ? mergeMemoryWithExtrasCache(state.memory, memSessionKey)
+    : state.memory;
   const storyClock = normalizeStoryClock(memCfg?.storyClock);
   if (storyClock.enabled) {
     const fmt = formatStoryClock(storyClock);
@@ -2746,6 +2772,63 @@ export function buildMessagesPayload(
       if (cleanedChronicle) {
         auxChronicleMsgIdx = msgs.length;
         msgs.push({ role: 'system', content: cleanedChronicle });
+      }
+    }
+
+    // Dynamic Keyword-Triggered Auto Memory Books (matches current action + immediately preceding turn)
+    const prevTurnForBooks =
+      turnIndex > 0 ? state.turns[turnIndex - 1] : undefined;
+    const bookQueryText = [
+      curTurnForMem?.user || '',
+      curTurnForMem?.imageCaption || '',
+      prevTurnForBooks?.user || '',
+      prevTurnForBooks?.assistant
+        ? trimToCleanSentence(
+            stripStoryPlanningAndMeta(prevTurnForBooks.assistant),
+            700,
+          )
+        : '',
+    ]
+      .filter(Boolean)
+      .join('\n');
+    const matchedBooks = matchAutoMemoryBooks(
+      memCfg.memoryBooks,
+      bookQueryText,
+      6,
+    );
+    const rawAutoBooksBlock = matchedBooks.length
+      ? buildAutoMemoryBooksPromptBlock(matchedBooks)
+      : '';
+    if (rawAutoBooksBlock) {
+      const cleanedAutoBooks = eidolonMetaForContextScrub
+        ? scrubEidolonDriftedText(
+            rawAutoBooksBlock,
+            eidolonMetaForContextScrub,
+            eidolonHistorySliceForContext,
+          )
+        : rawAutoBooksBlock;
+      if (cleanedAutoBooks) {
+        auxMemoryBooksMsgIdx = msgs.length;
+        msgs.push({ role: 'system', content: cleanedAutoBooks });
+      }
+    }
+
+    // Browser Vector RAG (Top-3 Semantic / Keyword-Fallback Memories retrieved asynchronously for this turn)
+    const rawVectorRagBlock =
+      options?.vectorRagHits && options.vectorRagHits.length > 0
+        ? buildVectorRagPromptBlock(options.vectorRagHits)
+        : '';
+    if (rawVectorRagBlock) {
+      const cleanedVectorRag = eidolonMetaForContextScrub
+        ? scrubEidolonDriftedText(
+            rawVectorRagBlock,
+            eidolonMetaForContextScrub,
+            eidolonHistorySliceForContext,
+          )
+        : rawVectorRagBlock;
+      if (cleanedVectorRag) {
+        auxVectorRagMsgIdx = msgs.length;
+        msgs.push({ role: 'system', content: cleanedVectorRag });
       }
     }
 
@@ -3118,16 +3201,18 @@ export function buildMessagesPayload(
   for (const m of state.tawaPreset.modules) {
     if (!m || !m.enabled || isRemovedLegacyPresetModule(m)) continue;
     if (m.content === 'Chat History') {
-      // For long 500+ page Eidolon campaigns, keep the raw chat history window strictly in the optimal
-      // 12–16 most recent turns range (older chapters live in Long-Term Memory / Rolling Summary + Chronicle).
-      const effectiveHistoryTurns =
-        state.world?.genre === 'eidolon_vrmmo' ||
-        state.world?.genre === 'xianxia_vrmmo'
-          ? Math.min(16, Math.max(12, state.context.historyTurns || 14))
-          : state.context.historyTurns || 16;
+      // Sliding Window (8–10 recent raw turns kept verbatim; older turns roll into
+      // ReMemory Core Journal, Auto Memory Books, Chronicle, and Browser Vector RAG).
+      const configuredTurns =
+        typeof state.context.historyTurns === 'number' &&
+        Number.isFinite(state.context.historyTurns) &&
+        state.context.historyTurns > 0
+          ? state.context.historyTurns
+          : 10;
+      const effectiveHistoryTurns = Math.min(10, Math.max(8, configuredTurns));
       const start = Math.max(0, turnIndex - effectiveHistoryTurns);
-      // Keep the 8 most recent turns verbatim (only stripping internal <scene_audit> tags) for smooth action/prose flow
-      const verbatimStart = Math.max(start, turnIndex - 8);
+      // Keep the entire 8–10 turn sliding window verbatim (only stripping internal <scene_audit> tags)
+      const verbatimStart = start;
 
       // Compute total char volume of older turns outside the 8-turn verbatim recency window
       let olderTurnsTotalChars = 0;
@@ -4094,7 +4179,19 @@ export function buildMessagesPayload(
     });
   }
 
-  // HIGH-ATTENTION PRE-TURN MEMORY LAYER (Active Arcs + Witnesses Iron Rule + <scene_audit> self-check)
+  // HIGH-ATTENTION PRE-TURN MEMORY LAYER (ReMemory Core Journal + Active Arcs + Witnesses Iron Rule + <scene_audit> self-check)
+  const rawCoreJournalBlock = memCfg?.enabled
+    ? buildCoreJournalPromptBlock(memCfg.coreJournal)
+    : '';
+  const coreJournalBlock =
+    rawCoreJournalBlock && eidolonMetaForContextScrub
+      ? scrubEidolonDriftedText(
+          rawCoreJournalBlock,
+          eidolonMetaForContextScrub,
+          eidolonHistorySliceForContext,
+        )
+      : rawCoreJournalBlock;
+
   const rawActiveArcsBlock = memCfg.enabled
     ? buildActiveArcsPromptBlock(memCfg)
     : '';
@@ -4110,6 +4207,7 @@ export function buildMessagesPayload(
   msgs.push({
     role: 'system',
     content: [
+      coreJournalBlock,
       activeArcsBlock,
       '[ĐIỀU LUẬT THÉP VỀ NHÂN CHỨNG (WITNESSES) & NGHI THỨC KIỂM TRA TRƯỚC KHI VIẾT <scene_audit>]',
       '- ĐIỀU LUẬT THÉP VỀ NHÂN CHỨNG: Trước khi để bất kỳ NPC nào đặt câu hỏi, ngạc nhiên hoặc tỏ ra không biết về một sự kiện/giao dịch/vật phẩm, BẮT BUỘC kiểm tra danh sách `witnesses` của sự kiện đó trong Active Arcs Memory. Nếu tên NPC nằm trong mục `witnesses`, người đó ĐÃ CHỨNG KIẾN và BIẾT RÕ sự việc — TUYỆT ĐỐI CẤM để họ hỏi lại như người ngoài cuộc.',
@@ -4295,6 +4393,12 @@ export function buildMessagesPayload(
     }
     if (totalTokens > effectiveInputBudget) {
       if (auxChronicleMsgIdx >= 0) dropMsgAt(auxChronicleMsgIdx);
+    }
+    if (totalTokens > effectiveInputBudget) {
+      if (auxMemoryBooksMsgIdx >= 0) dropMsgAt(auxMemoryBooksMsgIdx);
+    }
+    if (totalTokens > effectiveInputBudget) {
+      if (auxVectorRagMsgIdx >= 0) dropMsgAt(auxVectorRagMsgIdx);
     }
     if (totalTokens > effectiveInputBudget) {
       if (auxMemoryMsgIdx >= 0) dropMsgAt(auxMemoryMsgIdx);
@@ -5662,13 +5766,39 @@ export async function executeModelTurn(options: {
     activeImageUrls = prep.urls;
   }
 
+  const prevTurnForRag = turnIndex > 0 ? state.turns[turnIndex - 1] : undefined;
+  const ragQueryText = !isContinueMode
+    ? [
+        targetTurn.user || '',
+        targetTurn.imageCaption || '',
+        prevTurnForRag?.user || '',
+        prevTurnForRag?.assistant
+          ? trimToCleanSentence(
+              stripStoryPlanningAndMeta(prevTurnForRag.assistant),
+              360,
+            )
+          : '',
+      ]
+        .filter(Boolean)
+        .join('\n')
+    : '';
+  const vectorRagHits =
+    !isContinueMode && ragQueryText
+      ? await retrieveTopVectorMemoriesForTurn({
+          state,
+          turnIndex,
+          queryText: ragQueryText,
+          signal,
+        })
+      : [];
+
   const rawMessages = isContinueMode
     ? buildContinueFragmentMessages(
         state,
         turnIndex,
         continueFromExisting!.existingText,
       )
-    : buildMessagesPayload(state, turnIndex);
+    : buildMessagesPayload(state, turnIndex, { vectorRagHits });
   {
     const estInputTokens = estimateMessagesListTokens(rawMessages);
     const contextBudget = resolveEffectiveContextSize(state.config);
@@ -6656,6 +6786,12 @@ export async function executeModelTurn(options: {
             }
 
             maybeScheduleAutoChronicleUpdate(state, turnIndex + 1, onLog);
+            maybeScheduleBackgroundMemoryPipeline(
+              state,
+              turnIndex + 1,
+              cleanedStory,
+              onLog,
+            );
             return {
               ok: true,
               text: cleanedStory,
@@ -6782,6 +6918,12 @@ export async function executeModelTurn(options: {
               };
             }
             maybeScheduleAutoChronicleUpdate(state, turnIndex + 1, onLog);
+            maybeScheduleBackgroundMemoryPipeline(
+              state,
+              turnIndex + 1,
+              cleanedStory,
+              onLog,
+            );
             return {
               ok: true,
               text: cleanedStory,
@@ -8577,6 +8719,599 @@ export function maybeScheduleAutoChronicleUpdate(
     .finally(() => {
       inFlightChronicleKeys.delete(flightKey);
     });
+}
+
+// ============================================================================
+// 3-LAYER MEMORY PIPELINE: REMEMORY · AUTO MEMORY BOOKS · BROWSER VECTOR RAG
+// ============================================================================
+
+const MEMORY_SESSION_KEY_PREFIX = 'ark_mem_session_v1::';
+const REMEMORY_UPDATE_INTERVAL = 5;
+const SLIDING_RAW_WINDOW_MAX = 10;
+const EMBED_REQUEST_TIMEOUT_MS = 3200;
+const unsupportedEmbeddingBaseUrls = new Set<string>();
+const inFlightMemoryPipelineKeys = new Set<string>();
+
+export function getMemorySessionKey(state: ArkState): string {
+  const slotId = (state.activeSlotId || '').trim();
+  if (slotId) return `${MEMORY_SESSION_KEY_PREFIX}slot::${slotId}`;
+  const compId = (state.activeStoryCompanionId || '').trim();
+  if (compId) return `${MEMORY_SESSION_KEY_PREFIX}comp::${compId}`;
+  const genre = (state.world?.genre || 'custom').trim().toLowerCase();
+  const worldName = (state.world?.name || 'world')
+    .trim()
+    .toLowerCase()
+    .slice(0, 48);
+  const playerName = (state.player?.name || 'mc')
+    .trim()
+    .toLowerCase()
+    .slice(0, 32);
+  return `${MEMORY_SESSION_KEY_PREFIX}live::${genre}::${worldName}::${playerName}`;
+}
+
+function deriveGeminiEmbedCandidates(
+  rawProxyUrl: string,
+  embedModel: string,
+): string[] {
+  const clean = normalizeProxyBaseUrl(rawProxyUrl);
+  if (!clean) return [];
+  if (/openai\.com|api\.deepseek\.com|api\.anthropic\.com/i.test(clean)) {
+    return [];
+  }
+  const base = clean
+    .replace(/\/models\/[^/]+:(generateContent|streamGenerateContent)(\?.*)?$/i, '')
+    .replace(/\/openai\/v1$/i, '')
+    .replace(/\/chat\/completions$/i, '')
+    .replace(/\/completions$/i, '')
+    .replace(/\/responses$/i, '')
+    .replace(/\/models$/i, '')
+    .replace(/\/+$/, '');
+  if (!base) return [];
+  const encodedModel = encodeURIComponent(embedModel);
+  const withoutVersion = base.replace(/\/v\d+(beta)?$/i, '');
+  if (/\/v\d+(beta)?$/i.test(base)) {
+    return Array.from(
+      new Set([
+        `${base}/models/${encodedModel}:embedContent`,
+        `${withoutVersion}/v1beta/models/${encodedModel}:embedContent`,
+      ]),
+    );
+  }
+  return Array.from(
+    new Set([
+      `${base}/v1beta/models/${encodedModel}:embedContent`,
+      `${base}/models/${encodedModel}:embedContent`,
+    ]),
+  );
+}
+
+export async function fetchEmbeddingVector(
+  state: ArkState,
+  text: string,
+  signal?: AbortSignal,
+): Promise<number[] | null> {
+  const cleanText = String(text || '').trim().slice(0, 1800);
+  if (!cleanText) return null;
+  const baseUrl = normalizeProxyBaseUrl(state.config?.proxyUrl || '');
+  if (!baseUrl) return null;
+  if (unsupportedEmbeddingBaseUrls.has(baseUrl)) return null;
+
+  const isGemini = detectIsGeminiProtocol(state.config);
+  const apiKey = (state.config?.proxyKey || '').trim();
+  const useServerProxy = shouldUseServerProxy(state.config);
+  const embedModels = ['text-embedding-004', 'gemini-embedding-001'];
+
+  for (let mIdx = 0; mIdx < embedModels.length; mIdx += 1) {
+    const embedModel = embedModels[mIdx];
+    const candidates = deriveGeminiEmbedCandidates(baseUrl, embedModel);
+    if (!candidates.length) {
+      unsupportedEmbeddingBaseUrls.add(baseUrl);
+      return null;
+    }
+
+    for (const url of candidates) {
+      if (signal?.aborted) return null;
+      const timed = createTimedAbortSignal(signal, EMBED_REQUEST_TIMEOUT_MS);
+      try {
+        const headers: Record<string, string> = {
+          'Content-Type': 'application/json',
+          Accept: 'application/json',
+        };
+        if (apiKey) {
+          headers['Authorization'] = `Bearer ${apiKey}`;
+          if (isGemini || /generativelanguage\.googleapis\.com/i.test(url)) {
+            headers['x-goog-api-key'] = apiKey;
+          }
+        }
+        const res = await fetchProxyTarget({
+          url,
+          method: 'POST',
+          headers,
+          body: {
+            model: `models/${embedModel}`,
+            content: {
+              parts: [{ text: cleanText }],
+            },
+          },
+          signal: timed.signal,
+          useServerProxy,
+        });
+        if (!res.ok) {
+          await res.body?.cancel().catch(() => {});
+          if (res.status === 401 || res.status === 403 || res.status === 405 || res.status === 501) {
+            unsupportedEmbeddingBaseUrls.add(baseUrl);
+            return null;
+          }
+          continue;
+        }
+        const data = (await res.json().catch(() => null)) as {
+          embedding?: { values?: unknown };
+          embeddings?: Array<{ values?: unknown }>;
+        } | null;
+        const valuesRaw =
+          data?.embedding?.values || data?.embeddings?.[0]?.values;
+        if (Array.isArray(valuesRaw) && valuesRaw.length > 0) {
+          const vec = valuesRaw.filter(
+            (n): n is number => typeof n === 'number' && Number.isFinite(n),
+          );
+          if (vec.length > 0) return vec;
+        }
+      } catch {
+        // Silent fallback: never surface embedding network/CORS errors to UI
+      } finally {
+        timed.cleanup();
+      }
+    }
+  }
+
+  unsupportedEmbeddingBaseUrls.add(baseUrl);
+  return null;
+}
+
+export async function retrieveTopVectorMemoriesForTurn(options: {
+  state: ArkState;
+  turnIndex: number;
+  queryText: string;
+  signal?: AbortSignal;
+}): Promise<VectorMemorySearchHit[]> {
+  const { state, turnIndex, queryText, signal } = options;
+  if (!state.memory?.enabled || !queryText.trim()) return [];
+  try {
+    const sessionKey = getMemorySessionKey(state);
+    const mergedMem = mergeMemoryWithExtrasCache(state.memory, sessionKey);
+    const idbRecords = await getSessionVectorMemoryRecords(sessionKey);
+
+    // Ensure saved MemoryEntries & AutoMemoryBooks outside recent window are searchable even before indexing completes
+    const recordMap = new Map<string, VectorMemoryRecord>();
+    for (const r of idbRecords) {
+      if (r && r.id) recordMap.set(r.id, r);
+    }
+    const olderCutoff = Math.max(0, turnIndex - SLIDING_RAW_WINDOW_MAX);
+    for (const entry of mergedMem.entries || []) {
+      const recId = `mem_${entry.id}`;
+      if (recordMap.has(recId)) continue;
+      if (
+        typeof entry.turnIndex === 'number' &&
+        entry.turnIndex >= olderCutoff &&
+        entry.status !== 'closed'
+      ) {
+        continue;
+      }
+      const txt = `${entry.title}: ${entry.event || entry.content}`.trim();
+      if (txt.length < 10) continue;
+      recordMap.set(recId, {
+        id: recId,
+        sessionKey,
+        text: txt,
+        vector: [],
+        witnesses: entry.witnesses,
+        turnIndex: entry.turnIndex,
+        updatedAt: entry.updatedAt || Date.now(),
+      });
+    }
+    for (const book of mergedMem.memoryBooks || []) {
+      const recId = `book_${book.id}`;
+      if (recordMap.has(recId)) continue;
+      recordMap.set(recId, {
+        id: recId,
+        sessionKey,
+        text: `[${book.keywords.slice(0, 4).join(', ')}] ${book.content}`,
+        vector: [],
+        witnesses: book.witnesses,
+        turnIndex: book.turnIndex,
+        updatedAt: book.updatedAt || Date.now(),
+      });
+    }
+
+    const candidateRecords = Array.from(recordMap.values());
+    if (!candidateRecords.length) return [];
+
+    const hasStoredVectors = candidateRecords.some(
+      (r) => Array.isArray(r.vector) && r.vector.length > 0,
+    );
+    const queryVector = hasStoredVectors
+      ? await fetchEmbeddingVector(state, queryText, signal)
+      : null;
+
+    return searchVectorMemoriesLocally({
+      records: candidateRecords,
+      queryVector,
+      queryText,
+      minCosine: 0.65,
+      topK: 3,
+    });
+  } catch {
+    return [];
+  }
+}
+
+const SCENE_TRANSITION_CUE_RE =
+  /\b(?:chuyển\s*cảnh|cắt\s*cảnh|sang\s*ngày|hôm\s*sau|sáng\s*hôm\s*sau|rời\s*khỏi|tới\s*nơi|bước\s*vào|xuất\s*phát|đăng\s*xuất|đăng\s*nhập|hồi\s*kết|kết\s*thúc\s*arc|xong\s*việc)\b/i;
+
+function collectKnownMemoryNames(state: ArkState): string[] {
+  const activeComp = getStoryBoundCompanionFromState(state);
+  return Array.from(
+    new Set(
+      [
+        state.player?.name || '',
+        activeComp?.mc?.name || '',
+        ...(activeComp?.npcs || []).map((n) => n?.name || ''),
+        ...(state.portraitBank?.portraits || []).map((p) => p?.name || ''),
+        ...(state.memory?.characterStates || []).map((s) => s?.name || ''),
+      ]
+        .map((s) => s.trim())
+        .filter((s) => s.length >= 2),
+    ),
+  );
+}
+
+async function runBackgroundReMemoryCoreJournalUpdate(options: {
+  state: ArkState;
+  sessionKey: string;
+  completedTurnCount: number;
+  latestAssistantText: string;
+  onLog?: (line: string) => void;
+}): Promise<CoreJournalState | null> {
+  const { state, sessionKey, completedTurnCount, latestAssistantText, onLog } =
+    options;
+  if (!state.memory?.enabled) return null;
+  if (!(state.config?.proxyUrl || '').trim()) return null;
+
+  const mergedMem = mergeMemoryWithExtrasCache(state.memory, sessionKey);
+  const prevJournal = sanitizeCoreJournal(mergedMem.coreJournal);
+  const lastTurn = prevJournal.lastUpdatedTurn || 0;
+  const turnsSince = completedTurnCount - lastTurn;
+  const latestUserText = state.turns[completedTurnCount - 1]?.user || '';
+  const hasSceneCut = SCENE_TRANSITION_CUE_RE.test(
+    `${latestUserText}\n${latestAssistantText.slice(0, 400)}`,
+  );
+  const needsUpdate =
+    completedTurnCount >= 3 &&
+    ((lastTurn === 0 && completedTurnCount >= 5) ||
+      turnsSince >= REMEMORY_UPDATE_INTERVAL ||
+      (hasSceneCut && turnsSince >= 2));
+
+  if (!needsUpdate) return null;
+
+  const sliceStart = Math.max(0, completedTurnCount - REMEMORY_UPDATE_INTERVAL);
+  const recentTurnLines: string[] = [];
+  for (let i = sliceStart; i < completedTurnCount; i += 1) {
+    const t = state.turns[i];
+    if (!t) continue;
+    const u = trimToCleanSentence(stripStoryPlanningAndMeta(t.user || ''), 240);
+    const a = trimToCleanSentence(
+      stripStoryPlanningAndMeta(
+        i === completedTurnCount - 1 && latestAssistantText
+          ? latestAssistantText
+          : t.assistant || '',
+      ),
+      650,
+    );
+    if (!u && !a) continue;
+    recentTurnLines.push(
+      `[Trang ${i + 1}]${u ? `\nHành động: ${u}` : ''}${a ? `\nDiễn biến: ${a}` : ''}`,
+    );
+  }
+  if (!recentTurnLines.length) return null;
+
+  const activeComp = getStoryBoundCompanionFromState(state);
+  const mcName = (
+    activeComp?.mc?.name ||
+    state.player?.name ||
+    'Nhân vật chính'
+  ).trim();
+  const prevJson = hasCoreJournalContent(prevJournal)
+    ? JSON.stringify({
+        companions: prevJournal.companions,
+        active_promises: prevJournal.active_promises,
+        key_events: prevJournal.key_events,
+      })
+    : '{"companions":[],"active_promises":[],"key_events":[]}';
+
+  const systemPrompt =
+    'Bạn là bộ nhớ ReMemory siêu gọn cho tiểu thuyết nhập vai. CHỈ trả về JSON hợp lệ không markdown, không <thinking>.';
+  const promptText = [
+    `Cập nhật (ghi đè có chọn lọc) Sổ tay ReMemory Core Journal cho nhân vật chính ${mcName} tới hết Trang ${completedTurnCount}.`,
+    'QUY TẮC CỨNG:',
+    '- Gỡ bỏ ngay các lời hứa/mục tiêu đã hoàn thành xong.',
+    '- Cập nhật trạng thái mới nhất của các nhân vật đồng hành chính (tối đa 8 mục).',
+    '- Giữ tối đa 8 lời hứa/mục tiêu đang mở và tối đa 10-12 dấu mốc cốt lõi quan trọng nhất toàn hành trình (tổng 3 mảng không quá 20 dòng ngắn gọn).',
+    '',
+    `[SỔ TAY REMEMORY HIỆN TẠI]:\n${prevJson}`,
+    '',
+    `[DIỄN BIẾN GẦN NHẤT]:\n${recentTurnLines.join('\n\n')}`,
+    '',
+    'Trả về ĐÚNG JSON cấu trúc: {"companions": ["Tên - vai trò/trạng thái"], "active_promises": ["Lời hứa/mục tiêu chưa xong"], "key_events": ["Mốc sự kiện cốt lõi"]}',
+  ].join('\n');
+
+  const raw = await callAiJsonOrText(state, promptText, {
+    systemPrompt,
+    maxTokens: 1100,
+    taskSlot: 'utility',
+    logPrefix: '[ReMemory]',
+    onLog,
+  });
+  const parsed = raw ? parseAiJsonObject(raw) : null;
+  if (!parsed) return null;
+
+  const nextJournal = sanitizeCoreJournal({
+    companions: Array.isArray(parsed.companions)
+      ? (parsed.companions as string[])
+      : prevJournal.companions,
+    active_promises: Array.isArray(parsed.active_promises)
+      ? (parsed.active_promises as string[])
+      : prevJournal.active_promises,
+    key_events: Array.isArray(parsed.key_events)
+      ? (parsed.key_events as string[])
+      : prevJournal.key_events,
+    lastUpdatedTurn: completedTurnCount,
+    updatedAt: Date.now(),
+  });
+
+  if (!hasCoreJournalContent(nextJournal)) return null;
+  writeMemoryExtrasCache(sessionKey, { coreJournal: nextJournal });
+  if (state.memory) {
+    state.memory.coreJournal = nextJournal;
+  }
+  onLog?.(
+    `[ReMemory] Đã cập nhật Core Journal tới Trang ${completedTurnCount} (${nextJournal.companions.length} đồng hành · ${nextJournal.active_promises.length} lời hứa · ${nextJournal.key_events.length} dấu mốc).`,
+  );
+  return nextJournal;
+}
+
+async function runBackgroundAutoMemoryBooksExtraction(options: {
+  state: ArkState;
+  sessionKey: string;
+  completedTurnCount: number;
+  onLog?: (line: string) => void;
+}): Promise<AutoMemoryBookEntry[]> {
+  const { state, sessionKey, completedTurnCount, onLog } = options;
+  if (!state.memory?.enabled) return [];
+
+  const olderBoundary = completedTurnCount - SLIDING_RAW_WINDOW_MAX;
+  if (olderBoundary <= 0) return [];
+
+  const mergedMem = mergeMemoryWithExtrasCache(state.memory, sessionKey);
+  const lastExtractedCount = Math.max(0, mergedMem.memoryBooksLastTurn || 0);
+  if (olderBoundary <= lastExtractedCount) return [];
+
+  // Process a compact batch (max 3 rolled-out turns per turn) so mobile stays snappy
+  const batchFrom = lastExtractedCount;
+  const batchToExclusive = Math.min(olderBoundary, batchFrom + 3);
+  const knownNames = collectKnownMemoryNames(state);
+  const turnLines: string[] = [];
+  for (let i = batchFrom; i < batchToExclusive; i += 1) {
+    const t = state.turns[i];
+    if (!t) continue;
+    const u = trimToCleanSentence(stripStoryPlanningAndMeta(t.user || ''), 240);
+    const a = trimToCleanSentence(
+      stripStoryPlanningAndMeta(t.assistant || ''),
+      700,
+    );
+    if (!u && !a) continue;
+    turnLines.push(
+      `[Trang ${i + 1}]${u ? `\nHành động: ${u}` : ''}${a ? `\nDiễn biến: ${a}` : ''}`,
+    );
+  }
+
+  let extracted: AutoMemoryBookEntry[] = [];
+  if (turnLines.length > 0 && (state.config?.proxyUrl || '').trim()) {
+    const systemPrompt =
+      'Bạn trích xuất Auto Memory Books (thẻ ký ức kích hoạt theo từ khóa) cho truyện dài kỳ. CHỈ trả về JSON hợp lệ.';
+    const promptText = [
+      `Từ các lượt cũ vừa rời khỏi cửa sổ 10 lượt gần nhất (Trang ${batchFrom + 1}–${batchToExclusive}), hãy trích xuất 1 đến 4 thẻ dữ kiện súc tích về NPC phụ, địa điểm, vật phẩm hoặc bí mật đáng nhớ.`,
+      'Trả về JSON: {"cards": [{"keywords": ["tên/từ khóa 1", "từ khóa 2"], "content": "Mô tả 1-2 câu ngắn gọn", "witnesses": ["Tên người chứng kiến"], "turnNumber": 1}]}',
+      '',
+      turnLines.join('\n\n'),
+    ].join('\n');
+
+    const raw = await callAiJsonOrText(state, promptText, {
+      systemPrompt,
+      maxTokens: 1100,
+      taskSlot: 'utility',
+      logPrefix: '[Memory Books]',
+      onLog,
+    });
+    const parsed = raw ? parseAiJsonObject(raw) : null;
+    const cardsRaw = Array.isArray(parsed?.cards)
+      ? (parsed.cards as Array<Record<string, unknown>>)
+      : [];
+    if (cardsRaw.length > 0) {
+      extracted = sanitizeAutoMemoryBooks(
+        cardsRaw.map((c, idx) => {
+          const turnNum =
+            typeof c.turnNumber === 'number' && Number.isFinite(c.turnNumber)
+              ? Math.max(batchFrom, Math.min(batchToExclusive - 1, Math.floor(c.turnNumber) - 1))
+              : batchFrom;
+          return {
+            id: `mbook_ai_${turnNum}_${idx}`,
+            keywords: Array.isArray(c.keywords)
+              ? c.keywords.map((k) => String(k || ''))
+              : [],
+            content: String(c.content || ''),
+            witnesses: Array.isArray(c.witnesses)
+              ? c.witnesses.map((w) => String(w || ''))
+              : [],
+            turnIndex: turnNum,
+            updatedAt: Date.now(),
+          };
+        }),
+      );
+    }
+  }
+
+  if (extracted.length === 0) {
+    extracted = extractLocalMemoryBooksFromTurns({
+      turns: state.turns || [],
+      fromTurnIndex: batchFrom,
+      toTurnIndexInclusive: batchToExclusive - 1,
+      knownNames,
+    });
+  }
+
+  const nextBooks = mergeAutoMemoryBooks(mergedMem.memoryBooks, extracted);
+  writeMemoryExtrasCache(sessionKey, {
+    memoryBooks: nextBooks,
+    memoryBooksLastTurn: batchToExclusive,
+  });
+  if (state.memory) {
+    state.memory.memoryBooks = nextBooks;
+    state.memory.memoryBooksLastTurn = batchToExclusive;
+  }
+  if (extracted.length > 0) {
+    onLog?.(
+      `[Memory Books] Đã trích xuất ${extracted.length} thẻ từ khóa từ Trang ${batchFrom + 1}–${batchToExclusive}.`,
+    );
+  }
+  return extracted;
+}
+
+async function runBackgroundVectorRagIndexing(options: {
+  state: ArkState;
+  sessionKey: string;
+  completedTurnCount: number;
+  newBooks: AutoMemoryBookEntry[];
+}): Promise<void> {
+  const { state, sessionKey, completedTurnCount, newBooks } = options;
+  if (!state.memory?.enabled) return;
+
+  const existing = await getSessionVectorMemoryRecords(sessionKey);
+  const existingMap = new Map(existing.map((r) => [r.id, r]));
+  const mergedMem = mergeMemoryWithExtrasCache(state.memory, sessionKey);
+  const pending: Array<{
+    id: string;
+    text: string;
+    witnesses?: string[];
+    turnIndex?: number;
+  }> = [];
+
+  for (const entry of mergedMem.entries || []) {
+    const id = `mem_${entry.id}`;
+    const prev = existingMap.get(id);
+    if (prev && prev.vector.length > 0) continue;
+    const text = `${entry.title}: ${entry.event || entry.content}`.trim();
+    if (text.length < 12) continue;
+    pending.push({
+      id,
+      text,
+      witnesses: entry.witnesses,
+      turnIndex: entry.turnIndex,
+    });
+  }
+
+  for (const book of [...(newBooks || []), ...(mergedMem.memoryBooks || [])]) {
+    const id = `book_${book.id}`;
+    const prev = existingMap.get(id);
+    if (prev && prev.vector.length > 0) continue;
+    const text = `[${book.keywords.slice(0, 4).join(', ')}] ${book.content}`.trim();
+    if (text.length < 12) continue;
+    pending.push({
+      id,
+      text,
+      witnesses: book.witnesses,
+      turnIndex: book.turnIndex,
+    });
+  }
+
+  const olderBoundary = completedTurnCount - SLIDING_RAW_WINDOW_MAX;
+  for (let i = Math.max(0, olderBoundary - 4); i < olderBoundary; i += 1) {
+    const t = state.turns?.[i];
+    if (!t) continue;
+    const id = `turn_${i}`;
+    const prev = existingMap.get(id);
+    if (prev && prev.vector.length > 0) continue;
+    const u = trimToCleanSentence(stripStoryPlanningAndMeta(t.user || ''), 140);
+    const a = trimToCleanSentence(stripStoryPlanningAndMeta(t.assistant || ''), 280);
+    const text = [u ? `Hành động: ${u}` : '', a].filter(Boolean).join(' · ');
+    if (text.length < 16) continue;
+    pending.push({
+      id,
+      text,
+      turnIndex: i,
+    });
+  }
+
+  if (!pending.length) return;
+
+  // Cap background indexing to 4 records per turn for mobile battery & quota efficiency
+  const batch = pending.slice(0, 4);
+  const recordsToSave: VectorMemoryRecord[] = [];
+  for (const item of batch) {
+    const vec = await fetchEmbeddingVector(state, item.text);
+    recordsToSave.push({
+      id: item.id,
+      sessionKey,
+      text: item.text,
+      vector: vec || [],
+      ...(item.witnesses?.length ? { witnesses: item.witnesses } : {}),
+      ...(typeof item.turnIndex === 'number' ? { turnIndex: item.turnIndex } : {}),
+      updatedAt: Date.now(),
+    });
+  }
+  await upsertVectorMemoryRecords(recordsToSave);
+}
+
+export function maybeScheduleBackgroundMemoryPipeline(
+  state: ArkState,
+  completedTurnCount: number,
+  latestAssistantText: string,
+  onLog?: (line: string) => void,
+): void {
+  if (!state.memory?.enabled) return;
+  if (completedTurnCount < 2) return;
+  const sessionKey = getMemorySessionKey(state);
+  setLastActiveMemorySessionKey(sessionKey);
+  const flightKey = `${sessionKey}::${completedTurnCount}`;
+  if (inFlightMemoryPipelineKeys.has(flightKey)) return;
+  inFlightMemoryPipelineKeys.add(flightKey);
+
+  void (async () => {
+    try {
+      await runBackgroundReMemoryCoreJournalUpdate({
+        state,
+        sessionKey,
+        completedTurnCount,
+        latestAssistantText,
+        onLog,
+      }).catch(() => null);
+
+      const newBooks = await runBackgroundAutoMemoryBooksExtraction({
+        state,
+        sessionKey,
+        completedTurnCount,
+        onLog,
+      }).catch(() => [] as AutoMemoryBookEntry[]);
+
+      await runBackgroundVectorRagIndexing({
+        state,
+        sessionKey,
+        completedTurnCount,
+        newBooks,
+      }).catch(() => undefined);
+    } finally {
+      inFlightMemoryPipelineKeys.delete(flightKey);
+    }
+  })();
 }
 
 export const SEEDREAM_REQUEST_TIMEOUT_MS = 180_000;
