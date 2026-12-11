@@ -1716,6 +1716,62 @@ function sanitizePresetModuleForLengthFreedom(content: string): string {
   return next;
 }
 
+type ResponseLengthTierId = 'compact' | 'balanced' | 'medium_deep' | 'epic';
+
+function resolveResponseLengthTierSpec(responseLengthTokens: number): {
+  tier: ResponseLengthTierId;
+  tokens: number;
+  budgetLabel: string;
+  wordRangeLabel: string;
+  disableAutoResume: boolean;
+} {
+  const tokens =
+    typeof responseLengthTokens === 'number' &&
+    Number.isFinite(responseLengthTokens) &&
+    responseLengthTokens > 0
+      ? Math.round(responseLengthTokens)
+      : 0;
+  const budgetLabel =
+    tokens > 0
+      ? `${tokens.toLocaleString('en-US')} tokens`
+      : 'mở rộng (> 9.000 tokens)';
+
+  if (tokens > 0 && tokens <= 4600) {
+    return {
+      tier: 'compact',
+      tokens,
+      budgetLabel,
+      wordRangeLabel: '~1.200 – 1.800 chữ chính văn',
+      disableAutoResume: false,
+    };
+  }
+  if (tokens > 4600 && tokens < 6000) {
+    return {
+      tier: 'balanced',
+      tokens,
+      budgetLabel,
+      wordRangeLabel: '~1.800 – 2.500 chữ chính văn',
+      disableAutoResume: false,
+    };
+  }
+  if (tokens >= 6000 && tokens <= 9000) {
+    return {
+      tier: 'medium_deep',
+      tokens,
+      budgetLabel,
+      wordRangeLabel: '~2.500 – 3.800 chữ chính văn',
+      disableAutoResume: false,
+    };
+  }
+  return {
+    tier: 'epic',
+    tokens,
+    budgetLabel,
+    wordRangeLabel: '~4.500 – 7.500 chữ chính văn',
+    disableAutoResume: true,
+  };
+}
+
 function buildProportionalResponseLengthRule(
   responseLengthTokens: number,
   options?: {
@@ -1724,48 +1780,50 @@ function buildProportionalResponseLengthRule(
     compact?: boolean;
   },
 ): string {
-  const tokens =
-    typeof responseLengthTokens === 'number' &&
-    Number.isFinite(responseLengthTokens) &&
-    responseLengthTokens > 0
-      ? Math.round(responseLengthTokens)
-      : 0;
-  const isLow = tokens > 0 && tokens <= 3072;
-  const isHigh = tokens === 0 || tokens > 7600;
-  const budgetLabel =
-    tokens > 0 ? `${tokens.toLocaleString('en-US')} tokens` : 'mở rộng';
+  const spec = resolveResponseLengthTierSpec(responseLengthTokens);
 
   if (options?.compact) {
-    if (isLow) {
-      return `4. ĐỘ DÀI TỶ LỆ THUẬN VỚI RESPONSE LENGTH (${budgetLabel}): Người chơi đang đặt mức Response Length gọn nhẹ — viết cô đọng, giàu hành động, giữ nhịp nhanh gọn và khép lượt trọn vẹn với bảng HUD (nếu có) + khối [Thế giới song song] (2–4 gạch đầu dòng súc tích) đúng ngân sách mà không bị cắt ngang.`;
+    if (spec.tier === 'compact') {
+      return `4. NHỊP ĐỘ DÀI THEO RESPONSE LENGTH (${spec.budgetLabel}): Viết gọn nhịp (${spec.wordRangeLabel}), tập trung vào hành động và đối thoại chính để phản hồi nhanh, khép lượt trọn vẹn với bảng HUD (nếu có), khối [Thế giới song song] (2–4 gạch đầu dòng súc tích) và thẻ cuối lượt.`;
     }
-    if (isHigh) {
-      return `4. ĐỘ DÀI TỰ DO TỶ LỆ THUẬN VỚI RESPONSE LENGTH (${budgetLabel}): Không khóa cứng số chữ, nhưng ngân sách đầu ra đang rất rộng — hãy thoải mái triển khai sâu không gian, miêu tả chi tiết, đối thoại nhiều nhịp qua lại và diễn biến nội tâm/hành động tương xứng ngân sách này, TUYỆT ĐỐI KHÔNG tự cắt ngắn hay vội khép cảnh quanh ~1.500–1.600 chữ khi mạch cảnh vẫn còn đất diễn (và không lặp ý sáo rỗng).`;
+    if (spec.tier === 'balanced') {
+      return `4. NHỊP ĐỘ DÀI THEO RESPONSE LENGTH (${spec.budgetLabel}): Viết cân đối (${spec.wordRangeLabel}) với đủ miêu tả không khí, đối thoại và diễn biến hợp lý trước khi khép cảnh, luôn chừa đủ token cuối lượt để xuất trọn HUD (nếu có), [Thế giới song song] và thẻ cuối lượt.`;
     }
-    return `4. ĐỘ DÀI TỰ NHIÊN THEO RESPONSE LENGTH (${budgetLabel}): Triển khai mạch truyện cân đối với ngân sách Response Length người chơi đã chọn — đủ không gian, đối thoại và diễn biến hợp lý, không ép ngắn quá mức cũng không kéo lê lặp ý.`;
+    if (spec.tier === 'medium_deep') {
+      return `4. NHỊP ĐỘ DÀI THEO RESPONSE LENGTH (${spec.budgetLabel}): Triển khai chiều sâu vừa đủ (${spec.wordRangeLabel}) với đầy đủ miêu tả không khí, tâm lý, đối thoại nhiều nhịp qua lại và diễn biến trọn vẹn trước khi khép cảnh — TUYỆT ĐỐI KHÔNG tự kết cảnh sớm quanh ~1.500 chữ; chừa đủ token ở cuối để xuất trọn HUD (nếu có), [Thế giới song song] và thẻ cuối lượt.`;
+    }
+    return `4. NHỊP ĐỘ DÀI MỞ RỘNG THEO RESPONSE LENGTH (${spec.budgetLabel}): Mở rộng mạch tự sự giàu chi tiết, khắc họa sâu cảnh vật, nội tâm, nhiều tầng đối thoại và biến cố nối tiếp (${spec.wordRangeLabel} — tuyệt đối không kết cảnh sớm ở ~1.500 chữ). Đồng thời kiểm soát nhịp kết để KHÔNG bị cắt ngang cần nối đuôi và LUÔN chừa đủ token ở cuối (~1.200–1.800 tokens cuối) cho trọn vẹn bảng HUD (nếu có), khối [Thế giới song song] (2–4 gạch đầu dòng súc tích), <mvu_state> và <lk_choices> trong MỘT lượt duy nhất.`;
   }
 
   const lines: string[] = [
-    `[ĐỘ DÀI CHÍNH VĂN TỰ DO THEO NGÂN SÁCH RESPONSE LENGTH (${budgetLabel}) — KHÔNG ÉP MỐC CHỮ CỨNG]`,
+    `[CƠ CHẾ CO GIÃN ĐỘ DÀI CHÍNH VĂN THEO RESPONSE LENGTH (${spec.budgetLabel}) — MỤC TIÊU: ${spec.wordRangeLabel.toUpperCase()}]`,
   ];
-  if (isLow) {
+  if (spec.tier === 'compact') {
     lines.push(
-      `1. NHỊP GỌN NHẸ TƯƠNG XỨNG ${budgetLabel}: Người chơi đang kéo thanh trượt Response Length ở mức thấp — giữ nhịp văn súc tích, bám thẳng trọng tâm hành động và đối thoại chính, tránh lê thê để đủ chỗ hoàn tất trọn vẹn chính văn + HUD (nếu có) + khối [Thế giới song song].`,
+      `1. MỨC GỌN NHẸ (${spec.budgetLabel} <= 4.600 tokens): Viết gọn nhịp trong khoảng ${spec.wordRangeLabel}, tập trung vào hành động cốt lõi và đối thoại chính để phản hồi nhanh, mạch lạc; vẫn đủ chỗ xuất trọn HUD (nếu có) + [Thế giới song song] + thẻ cuối lượt.`,
     );
-  } else if (isHigh) {
+  } else if (spec.tier === 'balanced') {
     lines.push(
-      `1. TỰ DO MỞ RỘNG CHIỀU SÂU THEO ${budgetLabel} (KHÔNG TỰ CẮT NGẮN Ở ~1.600 CHỮ): Không khóa cứng mốc chữ tối thiểu/tối đa, nhưng người chơi đã chủ động mở ngân sách Response Length lên mức cao (${budgetLabel}). Hãy thoải mái triển khai sâu sắc cảnh trí, chuyển động cơ thể/vi biểu cảm, đối thoại nhiều nhịp qua lại xen tâm lý và diễn biến nối tiếp tự nhiên theo đúng tỷ lệ ngân sách — TUYỆT ĐỐI KHÔNG tự bóp ngắn hay kết thúc cảnh sớm quanh ~1.500–1.600 chữ vì thói quen.`,
+      `1. MỨC CÂN BẰNG (${spec.budgetLabel}): Triển khai khoảng ${spec.wordRangeLabel}, cân đối giữa miêu tả bối cảnh, tâm lý và đối thoại nhiều nhịp trước khi khép cảnh, chừa đủ token cuối lượt cho HUD, [Thế giới song song] và thẻ cuối lượt.`,
+    );
+  } else if (spec.tier === 'medium_deep') {
+    lines.push(
+      `1. MỨC CHIỀU SÂU VỪA ĐỦ (${spec.budgetLabel} nằm trong ngưỡng 6.000 – 9.000 tokens): Triển khai tự nhiên đạt khoảng ${spec.wordRangeLabel} với đầy đủ miêu tả không khí, diễn biến tâm lý, đối thoại nhiều nhịp qua lại và chuyển biến trọn vẹn trước khi khép cảnh — TUYỆT ĐỐI KHÔNG tự ngắt sớm ở mức ~1.500 chữ.`,
       options?.isMartialOrCultivation
-        ? '2. CHẤT LIỆU TẢ SÂU TỰ NHIÊN: Khắc họa rõ địa hình, linh khí/khí tức, đường kình, động cơ và đối đáp nhiều lượt thực chất theo Lorebook (không lặp ý sáo rỗng chỉ để kéo chữ).'
-        : '2. CHẤT LIỆU TẢ SÂU TỰ NHIÊN: Khắc họa rõ không gian, ánh sáng/âm thanh, thao tác cơ thể, đối thoại nhiều lượt có trọng lượng kèm tâm lý xen kẽ (không tóm tắt gộp cuộc trò chuyện, không lặp ý sáo rỗng).',
+        ? '2. CHẤT LIỆU TẢ SÂU TỰ NHIÊN: Khắc họa rõ địa hình, linh khí/khí tức, đường kình, động cơ và đối đáp nhiều lượt thực chất theo Lorebook (không lặp ý sáo rỗng).'
+        : '2. CHẤT LIỆU TẢ SÂU TỰ NHIÊN: Khắc họa rõ không gian, ánh sáng/âm thanh, vi biểu cảm, đối thoại nhiều lượt có trọng lượng kèm tâm lý xen kẽ (không tóm tắt gộp cuộc trò chuyện).',
     );
   } else {
     lines.push(
-      `1. CÂN ĐỐI TỰ NHIÊN THEO ${budgetLabel}: Triển khai chính văn tỷ lệ thuận với mức Response Length (${budgetLabel}) người chơi đặt — kết hợp hài hòa giữa miêu tả bối cảnh, đối thoại nhiều nhịp tự nhiên và diễn biến hợp lý, không gò ép viết quá cụt cũng không kéo dãn lê thê.`,
+      `1. MỨC MỞ RỘNG ĐẠI CẢNH (${spec.budgetLabel} > 9.000 tokens): Mở rộng mạch tự sự giàu chi tiết, khắc họa sâu cảnh vật, nội tâm, nhiều tầng đối thoại và biến cố nối tiếp đạt tầm ${spec.wordRangeLabel} — TUYỆT ĐỐI KHÔNG tự cắt ngắn hay kết cảnh sớm quanh ~1.500 chữ.`,
+      options?.isMartialOrCultivation
+        ? '2. CHẤT LIỆU TỰ SỰ SÂU RỘNG: Đi sâu không gian tu hành/giao chiến, khí cơ, tâm cảnh, nhiều tầng đấu trí và đối đáp thực chất theo Lorebook (không lặp ý sáo rỗng).'
+        : '2. CHẤT LIỆU TỰ SỰ SÂU RỘNG: Đi sâu miêu tả bối cảnh đa tầng, diễn biến nội tâm, nhiều lượt đối thoại thực chất và chuỗi tình tiết nối tiếp tự nhiên (không tóm tắt lướt, không lặp ý sáo rỗng).',
+      '3. KHÓA AN TOÀN CUỐI LƯỢT (KHÔNG DÙNG NỐI ĐUÔI): Chủ động khép mạch chính văn đúng lúc khi đã chạm ngưỡng ~4.500 – 7.500 chữ để LUÔN chừa dư ít nhất ~1.200 – 1.800 tokens cuối cùng cho bảng HUD (nếu có), khối [Thế giới song song], <mvu_state> / <UpdateVariable> và <lk_choices> — tuyệt đối không để tràn hết ngân sách khiến kết lượt bị cắt ngang.',
     );
   }
   lines.push(
-    '• Lưu ý kết lượt: Luôn hoàn tất chính văn trước rồi mới xuất bảng HUD trạng thái (nếu chế độ có HUD), tiếp ngay sau HUD là khối [Thế giới song song] (2–4 gạch đầu dòng súc tích), và cuối cùng mới tới thẻ hệ thống (<mvu_state> / <UpdateVariable> / <lk_choices>).',
+    '• Thứ tự cuối lượt: Hoàn tất chính văn → xuất bảng HUD trạng thái (nếu chế độ có HUD) → ngay sau HUD xuất khối [Thế giới song song] (2–4 gạch đầu dòng súc tích) → cuối cùng mới tới thẻ hệ thống (<mvu_state> / <UpdateVariable> / <lk_choices>).',
   );
   if (options?.entitiesNote) {
     lines.push(`Ghi chú thực thể & bối cảnh: ${options.entitiesNote}`);
@@ -1827,8 +1885,9 @@ export function buildMessagesPayload(
   const activeComp = getStoryBoundCompanionFromState(state);
   const mainSwitchCtx = resolveActiveMainSwitchContext(state, turnIndex);
   const responseLengthTokens = resolveEffectiveResponseLength(state.config);
+  const responseLengthTier = resolveResponseLengthTierSpec(responseLengthTokens);
   const isExpandedResponseBudget =
-    responseLengthTokens === 0 || responseLengthTokens >= 7600;
+    responseLengthTokens === 0 || responseLengthTokens >= 6000;
   const formerMainKeySet = new Set(
     mainSwitchCtx.formerMainNames
       .map((n) => normalizeCharacterKey(n))
@@ -3288,13 +3347,9 @@ export function buildMessagesPayload(
         }
       }
       if (isExpandedResponseBudget && turnIndex > start) {
-        const budgetLabel =
-          responseLengthTokens > 0
-            ? `${responseLengthTokens.toLocaleString('en-US')} tokens`
-            : 'mở rộng';
         msgs.push({
           role: 'system',
-          content: `[NHỊP ĐỘ DÀI THEO RESPONSE LENGTH (${budgetLabel})]: Các lượt trợ lý trong lịch sử phía trên chỉ để giữ mạch cốt truyện và tính cách — không tự động thu ngắn lượt mới theo độ dài các lượt cũ; hãy tự nhiên triển khai chiều sâu, đối thoại và miêu tả tương xứng trọn vẹn với ngân sách Response Length (${budgetLabel}) mà người chơi đang đặt.`,
+          content: `[NHỊP ĐỘ DÀI THEO RESPONSE LENGTH (${responseLengthTier.budgetLabel} → ${responseLengthTier.wordRangeLabel})]: Các lượt trợ lý trong lịch sử phía trên chỉ để giữ mạch cốt truyện và tính cách — TUYỆT ĐỐI KHÔNG tự động thu ngắn hay kết cảnh sớm ở mức ~1.500 chữ theo độ dài lượt cũ; hãy triển khai chính văn tự nhiên đạt tầm ${responseLengthTier.wordRangeLabel}${responseLengthTier.tier === 'epic' ? ', đồng thời chủ động chừa đủ token cuối cho HUD, [Thế giới song song], <mvu_state> và <lk_choices> trong cùng 1 lượt' : ''}.`,
         });
       }
     } else if (m.content && m.content.trim()) {
@@ -4187,13 +4242,14 @@ export function buildMessagesPayload(
           : ''
       }); đặt Tiếng lòng đúng nhịp trong thân bài (cấm dồn cuối trang); không kéo ${exampleMcName} vào cảnh cắt mà tóm tắt ngắn gọn tiến độ ${exampleMcName} trong khối [Thế giới song song] ngay sau bảng HUD cuối trang.`
     : '';
-  const tailLengthCue = isExpandedResponseBudget
-    ? `[NHẮC ĐỘ DÀI THEO RESPONSE LENGTH]: Người chơi đang đặt ngân sách Response Length cao (${
-        responseLengthTokens > 0
-          ? `${responseLengthTokens.toLocaleString('en-US')} tokens`
-          : 'mở rộng'
-      }) — hãy thoải mái triển khai sâu, nhiều nhịp đối thoại và miêu tả chi tiết tỷ lệ thuận với ngân sách này (không tự cắt ngắn quanh ~1.600 chữ), rồi xuất đủ HUD (nếu có) + khối [Thế giới song song] (2–4 gạch đầu dòng súc tích) ở ngay dưới HUD.`
-    : '';
+  const tailLengthCue =
+    responseLengthTier.tier === 'epic'
+      ? `[NHẮC ĐỘ DÀI THEO RESPONSE LENGTH (${responseLengthTier.budgetLabel})]: Triển khai mạch tự sự giàu chi tiết, khắc họa sâu cảnh vật, nội tâm, nhiều tầng đối thoại và biến cố nối tiếp đạt tầm ${responseLengthTier.wordRangeLabel} (tuyệt đối không kết cảnh sớm ở ~1.500 chữ); đồng thời kiểm soát điểm khép cảnh để LUÔN chừa đủ token ở cuối (~1.200–1.800 tokens) xuất trọn bảng HUD (nếu có), khối [Thế giới song song] ngay dưới HUD, <mvu_state> và <lk_choices> trong 1 lượt duy nhất.`
+      : responseLengthTier.tier === 'medium_deep'
+        ? `[NHẮC ĐỘ DÀI THEO RESPONSE LENGTH (${responseLengthTier.budgetLabel})]: Triển khai chiều sâu vừa đủ đạt tầm ${responseLengthTier.wordRangeLabel} với đầy đủ miêu tả không khí, tâm lý, đối thoại nhiều nhịp và diễn biến trọn vẹn trước khi khép cảnh (không kết sớm ở ~1.500 chữ), rồi xuất trọn bảng HUD (nếu có), khối [Thế giới song song] ngay dưới HUD, <mvu_state> và <lk_choices>.`
+        : responseLengthTier.tier === 'compact'
+          ? `[NHẮC ĐỘ DÀI THEO RESPONSE LENGTH (${responseLengthTier.budgetLabel})]: Viết gọn nhịp (${responseLengthTier.wordRangeLabel}), tập trung hành động và đối thoại chính rồi xuất trọn bảng HUD (nếu có), khối [Thế giới song song] ngay dưới HUD và thẻ cuối lượt.`
+          : `[NHẮC ĐỘ DÀI THEO RESPONSE LENGTH (${responseLengthTier.budgetLabel})]: Viết cân đối (${responseLengthTier.wordRangeLabel}) với đủ không khí, đối thoại và diễn biến trọn vẹn rồi xuất trọn bảng HUD (nếu có), khối [Thế giới song song] ngay dưới HUD và thẻ cuối lượt.`;
   // POST-HISTORY IMMUTABLE ANCHOR (highest LLM recency attention slot on BOTH OpenAI & Gemini):
   // Placed IMMEDIATELY BEFORE the player's newest action message after the 8–10 turn raw history window.
   const combinedEidolonAnchor = [
@@ -4786,7 +4842,7 @@ function buildContinueFragmentMessages(
   const prevTurn = turnIndex > 0 ? state.turns[turnIndex - 1] : null;
   const continueResponseTokens = resolveEffectiveResponseLength(state.config);
   const isExpandedContinueBudget =
-    continueResponseTokens === 0 || continueResponseTokens >= 7600;
+    continueResponseTokens === 0 || continueResponseTokens >= 6000;
 
   const tailBudget = 3200;
   const existingTail =
@@ -5186,7 +5242,7 @@ function buildSeamlessAutoResumeMessages(options: {
 
   const resumeResponseTokens = resolveEffectiveResponseLength(state.config);
   const isExpandedResumeBudget =
-    resumeResponseTokens === 0 || resumeResponseTokens >= 7600;
+    resumeResponseTokens === 0 || resumeResponseTokens >= 6000;
   const hasClosedUpdateVarInResume =
     /<UpdateVariable\b/i.test(accumulatedRaw) &&
     /<\/UpdateVariable\s*>/i.test(accumulatedRaw) &&
@@ -6538,13 +6594,22 @@ export async function executeModelTurn(options: {
               continue;
             }
 
-            // SEAMLESS AUTO-RESUME STREAM (up to 2 silent retries, 600ms delay)
-            // Keep 100% of already-streamed prose visible on screen, never trigger red errors,
-            // and seamlessly resume from the exact last character until [DONE] & </UpdateVariable> complete.
+            // SEAMLESS AUTO-RESUME STREAM (up to 3 silent retries, 600ms delay)
+            // Disabled automatically when user sets Response Length > 9,000 tokens (or unlimited 0)
+            // so high-budget turns complete cleanly in a single API call without auto-resume loops.
+            const configuredOutTokensForResume = resolveEffectiveResponseLength(
+              state.config,
+            );
+            const disableAutoResumeForHighBudget =
+              configuredOutTokensForResume === 0 ||
+              configuredOutTokensForResume > 9_000;
+            const maxAutoResumeRetries = disableAutoResumeForHighBudget
+              ? 0
+              : STREAM_AUTO_RESUME_MAX_RETRIES;
             let resumeAttempt = 0;
             while (
               completion.needsResume &&
-              resumeAttempt < STREAM_AUTO_RESUME_MAX_RETRIES &&
+              resumeAttempt < maxAutoResumeRetries &&
               !isSessionCancelled()
             ) {
               resumeAttempt += 1;
@@ -6716,7 +6781,9 @@ export async function executeModelTurn(options: {
             if (completion.needsResume) {
               const isLen = completion.hitLengthCap && !lastPrematureErr;
               onLog(
-                `[Stream] Sau ${resumeAttempt} lần nối tiếp tự động vẫn chưa đóng trọn vẹn (${completion.reason}) — giữ nguyên toàn bộ ${accRawText.length} ký tự đã nhận.`,
+                disableAutoResumeForHighBudget
+                  ? `[Stream] Response Length > 9.000 tokens đã tắt tự động gọi API nối đuôi (${completion.reason}) — giữ nguyên toàn bộ ${accRawText.length} ký tự đã nhận.`
+                  : `[Stream] Sau ${resumeAttempt} lần nối tiếp tự động vẫn chưa đóng trọn vẹn (${completion.reason}) — giữ nguyên toàn bộ ${accRawText.length} ký tự đã nhận.`,
               );
               return {
                 ok: true,
@@ -6727,7 +6794,9 @@ export async function executeModelTurn(options: {
                 incompleteReason: isLen ? 'length' : 'interrupted',
                 statusLabel: isLen
                   ? 'Đã chạm giới hạn độ dài — bấm Nối tiếp để viết phần còn lại'
-                  : `Luồng bị ngắt sau ${STREAM_AUTO_RESUME_MAX_RETRIES} lần nối tiếp tự động — đã giữ nguyên phần đã viết, bấm "Nối tiếp đoạn dở" để viết tiếp`,
+                  : disableAutoResumeForHighBudget
+                    ? 'Luồng kết thúc trước thẻ cuối (đã tắt tự động nối đuôi ở mức > 9.000 tokens) — bấm "Nối tiếp" nếu muốn viết thêm'
+                    : `Luồng bị ngắt sau ${STREAM_AUTO_RESUME_MAX_RETRIES} lần nối tiếp tự động — đã giữ nguyên phần đã viết, bấm "Nối tiếp đoạn dở" để viết tiếp`,
               };
             }
 
