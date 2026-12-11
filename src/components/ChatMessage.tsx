@@ -23,7 +23,10 @@ import {
   type Turn,
 } from '../types/ark';
 import { useResolvedMediaUrl } from '../hooks/useResolvedMediaUrl';
-import { parseStoryTurnStream } from '../utils/saveParser';
+import {
+  parseStoryTurnStream,
+  stripHiddenSceneAuditTags,
+} from '../utils/saveParser';
 import { StoryBeatImageCard } from './StoryBeatImageCard';
 
 type ParsedTurnStream = ReturnType<typeof parseStoryTurnStream>;
@@ -619,7 +622,7 @@ function compileStoryTextToHtml(
     useCache?: boolean;
   } = {},
 ): string {
-  const text = rawText || '';
+  const text = stripHiddenSceneAuditTags(rawText || '');
   const showRawTags = Boolean(options.showRawTags);
   const query = (options.highlightQuery || '').trim();
   const charMatcher = options.charMatcher || EMPTY_CHAR_MATCHER;

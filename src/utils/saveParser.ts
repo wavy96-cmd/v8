@@ -469,7 +469,9 @@ export function parseStoryTurnStream(
 
   const draftSegments: string[] = [];
   let primaryTag = 'thinking';
-  let working = bodyPart;
+  let working = showRawTags
+    ? bodyPart
+    : stripHiddenSceneAuditTags(bodyPart, { isStreaming });
   let hasOpenDraft = false;
 
   // 1. Collect paired <thinking>...</thinking>, <plan>...</plan>, <draft>...</draft>, etc.
@@ -756,6 +758,15 @@ export function getLeadingDraftEndOffset(raw: string): number {
   if (!scanText) return 0;
 
   let cursor = 0;
+
+  // 0. Advance past any leading <scene_audit>...</scene_audit> blocks
+  const leadingAuditMatch =
+    /^\s*(?:<|&lt;|＜)\s*scene_audit\b[^>]*>[\s\S]*?(?:<\/\s*scene_audit\s*(?:>|&gt;|＞)|$)/i.exec(
+      scanText,
+    );
+  if (leadingAuditMatch) {
+    cursor = Math.max(cursor, leadingAuditMatch[0].length);
+  }
 
   // 1. Advance past any closing draft tags (</thinking>, </plan>, </draft>, orphan </thinking>, etc.)
   ORPHAN_CLOSE_DRAFT_RE.lastIndex = 0;
@@ -1381,16 +1392,67 @@ export function extractSubstantiveStoryText(raw: string): string {
 }
 
 /**
- * Strips all `<mvu_state>` blocks from user-facing story text — both properly closed
- * `<mvu_state>...</mvu_state>` pairs AND unclosed / truncated `<mvu_state>...$` tails
- * (including HTML-escaped, fullwidth, spaced, or markdown-code-fenced variants) so raw
- * MVU JSON never leaks onto the reading interface.
+ * Strips all `<scene_audit>` pre-prose self-check blocks (paired, unclosed while streaming,
+ * HTML-escaped, fullwidth, or markdown-fenced) so they remain 100% invisible on player UI.
+ */
+export function stripHiddenSceneAuditTags(
+  input: string,
+  options?: { isStreaming?: boolean },
+): string {
+  const raw = String(input || '');
+  if (!raw) return '';
+
+  let out = raw
+    .replace(
+      /(?:&lt;|＜)\s*(\/?)\s*scene_audit\b[^>&＞]*?(?:&gt;|＞)/gi,
+      (_m, slash: string) => (slash ? '</scene_audit>' : '<scene_audit>'),
+    )
+    .replace(/<\s*\/\s*scene_audit\s*>/gi, '</scene_audit>')
+    .replace(/<\s*scene_audit\b([^>]*)>/gi, '<scene_audit$1>');
+
+  // 1. Strip complete markdown fenced blocks that wrap <scene_audit>
+  out = out.replace(
+    /(?:^|\r?\n)[ \t]*```(?:xml|text|txt|markdown|md)?[ \t]*\r?\n[ \t]*<scene_audit\b[^>]*>[\s\S]*?<\/scene_audit\s*>[ \t]*(?:\r?\n[ \t]*```[ \t]*)?/gi,
+    '\n',
+  );
+
+  // 2. Strip paired <scene_audit>...</scene_audit> blocks anywhere in text
+  out = out.replace(/<scene_audit\b[^>]*>[\s\S]*?<\/scene_audit\s*>[ \t]*(?:\r?\n)?/gi, '');
+
+  // 3. Strip unclosed <scene_audit>... while streaming
+  out = out.replace(
+    /(?:(?:\r?\n)[ \t]*```(?:xml|text|txt|markdown|md)?[ \t]*\r?\n)?[ \t]*<scene_audit\b[^>]*>[\s\S]*$/gi,
+    '',
+  );
+
+  // 4. Strip truncated opening tag without '>' (e.g. `<scene_audit\n1. ...`)
+  out = out.replace(
+    /(?:(?:\r?\n)[ \t]*```(?:xml|text|txt|markdown|md)?[ \t]*\r?\n)?[ \t]*<\s*scene_audit\b[\s\S]*$/gi,
+    '',
+  );
+
+  // 5. Strip orphan closing tags or trailing partial `<scene_audit` fragment while streaming
+  out = out.replace(/<\/scene_audit\s*>/gi, '');
+  if (options?.isStreaming) {
+    out = out.replace(
+      /<\s*\/?\s*s(?:c(?:e(?:n(?:e(?:_(?:a(?:u(?:d(?:i(?:t)?)?)?)?)?)?)?)?)?)?[ \t]*$/i,
+      '',
+    );
+  }
+
+  return out;
+}
+
+/**
+ * Strips all `<mvu_state>` and `<scene_audit>` blocks from user-facing story text — both properly closed
+ * pairs AND unclosed / truncated tails (including HTML-escaped, fullwidth, spaced, or markdown-code-fenced
+ * variants) so internal blocks never leak onto the reading interface.
  */
 export function stripHiddenMvuTags(
   input: string,
   options?: { isStreaming?: boolean },
 ): string {
-  const raw = String(input || '');
+  const raw = stripHiddenSceneAuditTags(String(input || ''), options);
   if (!raw) return '';
 
   // Normalize HTML-escaped / fullwidth / spaced <mvu_state> tags first

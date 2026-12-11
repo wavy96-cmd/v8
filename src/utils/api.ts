@@ -198,6 +198,7 @@ import {
   repairTruncatedJson,
   sanitizeCompletedStoryResponse,
   splitNarrativeAndMeta,
+  stripHiddenSceneAuditTags,
 } from './saveParser';
 import {
   CHARACTER_MOTIVATION_MODULE,
@@ -226,7 +227,9 @@ import {
   MIND_PRESENTATION_PRESETS,
   MODERN_DIALOGUE_STYLE_MODULE,
   MODERN_DIALOGUE_STYLE_MODULE_ID,
-  readStoredProxyMaxTokens,
+  DEFAULT_RESPONSE_LENGTH_TOKENS,
+  resolveEffectiveContextSize,
+  resolveEffectiveResponseLength,
   PARALLEL_WORLD_MODULE,
   PARALLEL_WORLD_MODULE_ID,
   REALISTIC_CONSEQUENCES_MODULE,
@@ -259,9 +262,14 @@ import {
   WUXIA_NPC_RARITY_RANKING_RULE,
 } from './cultivation';
 import {
+  buildActiveArcsPromptBlock,
   buildLongTermMemoryContextBlock,
+  DEFAULT_MEMORY_ARC,
   detectMentionedEntities,
   extractMemoryKeywords,
+  MAX_WITNESSES_PER_ENTRY,
+  normalizeMemoryArcName,
+  normalizeMemoryArcStatus,
   sanitizeEntityList,
 } from './longTermMemory';
 import { buildShowbizPovContextBlock } from './showbizPovContext';
@@ -1748,11 +1756,52 @@ function buildTailLongProseLockBlock(options: {
   ].join('\n');
 }
 
+export function estimateTextTokens(text: string): number {
+  if (!text) return 0;
+  return Math.ceil(text.length / 3.2);
+}
+
+export function estimateMessageTokens(msg: ChatMessage): number {
+  if (!msg) return 0;
+  if (typeof msg.content === 'string') {
+    return estimateTextTokens(msg.content) + 6;
+  }
+  if (Array.isArray(msg.content)) {
+    let total = 8;
+    for (const part of msg.content) {
+      if (part.type === 'text' && part.text) {
+        total += estimateTextTokens(part.text);
+      } else if (part.type === 'image_url') {
+        total += 512;
+      }
+    }
+    return total;
+  }
+  return 8;
+}
+
+export function estimateMessagesListTokens(msgs: ChatMessage[]): number {
+  let total = 0;
+  for (const m of msgs) {
+    total += estimateMessageTokens(m);
+  }
+  return total;
+}
+
 export function buildMessagesPayload(
   state: ArkState,
   turnIndex: number,
 ): ChatMessage[] {
   const msgs: ChatMessage[] = [];
+  const contextBudgetTokens = resolveEffectiveContextSize(state.config);
+  let auxMemoryMsgIdx = -1;
+  let auxChronicleMsgIdx = -1;
+  let auxPortraitsMsgIdx = -1;
+  const historyMsgEntries: Array<{
+    msgIdx: number;
+    turnIdx: number;
+    role: 'user' | 'assistant';
+  }> = [];
   const activeComp = getStoryBoundCompanionFromState(state);
   const mainSwitchCtx = resolveActiveMainSwitchContext(state, turnIndex);
   const isLongProseMode = Boolean(state.longProseEnabled);
@@ -2639,43 +2688,65 @@ export function buildMessagesPayload(
       }
     }
 
+    const longTermMaxEntries =
+      contextBudgetTokens > 0 && contextBudgetTokens <= 16_384
+        ? 10
+        : contextBudgetTokens > 0 && contextBudgetTokens <= 32_768
+          ? 14
+          : contextBudgetTokens === 0 || contextBudgetTokens >= 65_536
+            ? 22
+            : 18;
+    const longTermMaxChars =
+      contextBudgetTokens > 0 && contextBudgetTokens <= 16_384
+        ? 2400
+        : contextBudgetTokens > 0 && contextBudgetTokens <= 32_768
+          ? 3600
+          : contextBudgetTokens === 0 || contextBudgetTokens >= 65_536
+            ? 6400
+            : 4800;
+
     const longTermBlock = buildLongTermMemoryContextBlock({
       memory: memCfg,
       activeCharacterNames: activeNamesForMem,
       sceneText: sceneQueryText,
       locationHints,
       currentTurnIndex: turnIndex,
-      maxEntries: 18,
-      maxChars: 4800,
+      maxEntries: longTermMaxEntries,
+      maxChars: longTermMaxChars,
       includeRollingSummary: true,
+      includeActiveArcs: false,
       compactMode: false,
       coreCharacterTraits: coreCharacterTraitsForMem,
     });
     if (longTermBlock) {
-      blocks.push(
-        eidolonMetaForContextScrub
-          ? scrubEidolonDriftedText(
-              longTermBlock,
-              eidolonMetaForContextScrub,
-              eidolonHistorySliceForContext,
-            )
-          : longTermBlock,
-      );
+      const cleanedLongTerm = eidolonMetaForContextScrub
+        ? scrubEidolonDriftedText(
+            longTermBlock,
+            eidolonMetaForContextScrub,
+            eidolonHistorySliceForContext,
+          )
+        : longTermBlock;
+      if (cleanedLongTerm) {
+        auxMemoryMsgIdx = msgs.length;
+        msgs.push({ role: 'system', content: cleanedLongTerm });
+      }
     }
 
     const pinnedChronicleBlock = buildPinnedChroniclePromptBlock(
       resolveSessionChronicleLog(state),
     );
     if (pinnedChronicleBlock) {
-      blocks.push(
-        eidolonMetaForContextScrub
-          ? scrubEidolonDriftedText(
-              pinnedChronicleBlock,
-              eidolonMetaForContextScrub,
-              eidolonHistorySliceForContext,
-            )
-          : pinnedChronicleBlock,
-      );
+      const cleanedChronicle = eidolonMetaForContextScrub
+        ? scrubEidolonDriftedText(
+            pinnedChronicleBlock,
+            eidolonMetaForContextScrub,
+            eidolonHistorySliceForContext,
+          )
+        : pinnedChronicleBlock;
+      if (cleanedChronicle) {
+        auxChronicleMsgIdx = msgs.length;
+        msgs.push({ role: 'system', content: cleanedChronicle });
+      }
     }
 
     const allowedRosterForPrompt = buildAllowedRosterKeys(
@@ -2786,6 +2857,7 @@ export function buildMessagesPayload(
       const lockMark = p.aiAutoEnrichLocked ? ' · Khóa hồ sơ' : '';
       return `- ${p.name} [Ghim · Vai trò: ${roleLabel}${lockMark}]${details ? ` — ${details}` : ''}`;
     });
+    auxPortraitsMsgIdx = msgs.length;
     msgs.push({
       role: 'system',
       content: `[HỒ SƠ NHÂN VẬT ĐÃ GHIM TỪ PORTRAIT BANK — THAM CHIẾU NHẬN DIỆN KHI CHUYỂN CẢNH]\n(Lưu ý: Nhãn vai trò như Main / NPC / Mob chỉ dùng để nhận diện hồ sơ và kiểm soát ngữ cảnh linh hoạt theo ván chơi — KHÔNG áp đặt bất tử, giáp cốt truyện hay ưu tiên diễn biến cứng nhắc cho bất kỳ nhân vật nào kể cả Main.${
@@ -3054,9 +3126,10 @@ export function buildMessagesPayload(
           ? Math.min(16, Math.max(12, state.context.historyTurns || 14))
           : state.context.historyTurns || 16;
       const start = Math.max(0, turnIndex - effectiveHistoryTurns);
-      const verbatimStart = Math.max(start, turnIndex - 5);
+      // Keep the 8 most recent turns verbatim (only stripping internal <scene_audit> tags) for smooth action/prose flow
+      const verbatimStart = Math.max(start, turnIndex - 8);
 
-      // Compute total char volume of older turns outside the 5-turn verbatim recency window
+      // Compute total char volume of older turns outside the 8-turn verbatim recency window
       let olderTurnsTotalChars = 0;
       const olderTurnCount = Math.max(0, verbatimStart - start);
       for (let i = start; i < verbatimStart; i++) {
@@ -3066,7 +3139,19 @@ export function buildMessagesPayload(
           (past.user?.length || 0) + (past.assistant?.length || 0);
       }
 
-      const OLDER_HISTORY_CHAR_BUDGET = isHighLengthMode ? 42_000 : 28_000;
+      const contextScaledOlderCap =
+        contextBudgetTokens > 0
+          ? Math.max(
+              8_000,
+              Math.min(
+                isHighLengthMode ? 56_000 : 38_000,
+                Math.floor(contextBudgetTokens * 0.45 * 3.2),
+              ),
+            )
+          : isHighLengthMode
+            ? 48_000
+            : 32_000;
+      const OLDER_HISTORY_CHAR_BUDGET = contextScaledOlderCap;
       const shouldBudgetOlderTurns =
         olderTurnCount > 0 && olderTurnsTotalChars > OLDER_HISTORY_CHAR_BUDGET;
       const perOlderAssistantCap = shouldBudgetOlderTurns
@@ -3093,16 +3178,22 @@ export function buildMessagesPayload(
             .filter(Boolean)
             .join('\n');
           if (userContent) {
+            historyMsgEntries.push({
+              msgIdx: msgs.length,
+              turnIdx: i,
+              role: 'user',
+            });
             msgs.push({ role: 'user', content: userContent });
           }
         }
         if (past.assistant) {
+          const cleanAuditPast = stripHiddenSceneAuditTags(past.assistant);
           const rawAssistantWindow =
             isOlder && shouldBudgetOlderTurns
-              ? compactOlderHistoryProse(past.assistant, perOlderAssistantCap)
+              ? compactOlderHistoryProse(cleanAuditPast || past.assistant, perOlderAssistantCap)
               : isOlder
-                ? stripStoryPlanningAndMeta(past.assistant) || past.assistant
-                : past.assistant;
+                ? stripStoryPlanningAndMeta(cleanAuditPast || past.assistant) || cleanAuditPast || past.assistant
+                : cleanAuditPast || past.assistant;
           const assistantContent = eidolonMetaForContextScrub
             ? scrubEidolonDriftedText(
                 rawAssistantWindow,
@@ -3110,6 +3201,11 @@ export function buildMessagesPayload(
                 eidolonHistorySliceForContext,
               )
             : rawAssistantWindow;
+          historyMsgEntries.push({
+            msgIdx: msgs.length,
+            turnIdx: i,
+            role: 'assistant',
+          });
           msgs.push({ role: 'assistant', content: assistantContent });
         }
       }
@@ -3998,6 +4094,37 @@ export function buildMessagesPayload(
     });
   }
 
+  // HIGH-ATTENTION PRE-TURN MEMORY LAYER (Active Arcs + Witnesses Iron Rule + <scene_audit> self-check)
+  const rawActiveArcsBlock = memCfg.enabled
+    ? buildActiveArcsPromptBlock(memCfg)
+    : '';
+  const activeArcsBlock =
+    rawActiveArcsBlock && eidolonMetaForContextScrub
+      ? scrubEidolonDriftedText(
+          rawActiveArcsBlock,
+          eidolonMetaForContextScrub,
+          eidolonHistorySliceForContext,
+        )
+      : rawActiveArcsBlock;
+
+  msgs.push({
+    role: 'system',
+    content: [
+      activeArcsBlock,
+      '[ĐIỀU LUẬT THÉP VỀ NHÂN CHỨNG (WITNESSES) & NGHI THỨC KIỂM TRA TRƯỚC KHI VIẾT <scene_audit>]',
+      '- ĐIỀU LUẬT THÉP VỀ NHÂN CHỨNG: Trước khi để bất kỳ NPC nào đặt câu hỏi, ngạc nhiên hoặc tỏ ra không biết về một sự kiện/giao dịch/vật phẩm, BẮT BUỘC kiểm tra danh sách `witnesses` của sự kiện đó trong Active Arcs Memory. Nếu tên NPC nằm trong mục `witnesses`, người đó ĐÃ CHỨNG KIẾN và BIẾT RÕ sự việc — TUYỆT ĐỐI CẤM để họ hỏi lại như người ngoài cuộc.',
+      '- BẮT BUỘC TỰ KIỂM TRA TRƯỚC KHI VIẾT CHÍNH VĂN (<scene_audit>): Ở ĐẦU TIÊN của câu trả lời (TRƯỚC khi viết đoạn văn chính văn đầu tiên), BẮT BUỘC xuất một khối thẻ XML ngắn gọn theo đúng mẫu sau để tự khóa tri thức cảnh (thẻ này sẽ tự động ẩn hoàn toàn khỏi người chơi):',
+      '<scene_audit>',
+      '1. Nhóm đang có mặt / đi cùng nhau từ đầu cảnh tới giờ: [Liệt kê đầy đủ]',
+      '2. Sự kiện cốt lõi vừa xảy ra trong 5 lượt gần nhất: [Tóm tắt 1-2 câu]',
+      '3. Kiểm tra tri thức NPC: Tất cả những người ở mục (1) ĐỀU ĐÃ CHỨNG KIẾN mục (2). Cấm để họ hỏi lại như người ngoài cuộc.',
+      '</scene_audit>',
+      'Ngay sau thẻ đóng </scene_audit>, viết thẳng vào chính văn tự sự bình thường (không lặp lại nội dung kiểm tra vào lời kể).',
+    ]
+      .filter(Boolean)
+      .join('\n\n'),
+  });
+
   const rawUserText = hasAttachedImages
     ? `${
         baseUserText ||
@@ -4056,6 +4183,169 @@ export function buildMessagesPayload(
     });
   } else {
     msgs.push({ role: 'user', content: userText });
+  }
+
+  // Enforce user-configured Context Size (input token budget) without mutating pinned system locks or latest turn
+  if (contextBudgetTokens > 0) {
+    const effectiveInputBudget = Math.max(2_048, contextBudgetTokens - 128);
+    const droppedMsgIndices = new Set<number>();
+    const droppedTurnIndices = new Set<number>();
+    let totalTokens = estimateMessagesListTokens(msgs);
+
+    const dropMsgAt = (idx: number) => {
+      if (idx < 0 || idx >= msgs.length || droppedMsgIndices.has(idx)) return;
+      totalTokens -= estimateMessageTokens(msgs[idx]);
+      droppedMsgIndices.add(idx);
+    };
+
+    const replaceMsgContentAt = (idx: number, nextContent: string) => {
+      if (idx < 0 || idx >= msgs.length || droppedMsgIndices.has(idx)) return;
+      if (!nextContent.trim()) {
+        dropMsgAt(idx);
+        return;
+      }
+      const oldCost = estimateMessageTokens(msgs[idx]);
+      msgs[idx] = { ...msgs[idx], content: nextContent };
+      totalTokens += estimateMessageTokens(msgs[idx]) - oldCost;
+    };
+
+    const distinctHistoryTurns = Array.from(
+      new Set(historyMsgEntries.map((h) => h.turnIdx)),
+    ).sort((a, b) => a - b);
+
+    // Stage 1: Drop oldest Chat History turns outside the most recent 6 turns
+    for (const tIdx of distinctHistoryTurns) {
+      if (totalTokens <= effectiveInputBudget) break;
+      if (tIdx >= turnIndex - 6) break;
+      droppedTurnIndices.add(tIdx);
+      for (const h of historyMsgEntries) {
+        if (h.turnIdx === tIdx) dropMsgAt(h.msgIdx);
+      }
+    }
+
+    // Stage 2: Trim auxiliary memory / chronicle / portrait blocks if still over Context Size
+    if (totalTokens > effectiveInputBudget && auxPortraitsMsgIdx >= 0) {
+      const raw = msgs[auxPortraitsMsgIdx]?.content;
+      if (typeof raw === 'string') {
+        const lines = raw.split('\n');
+        const bulletStart = lines.findIndex((l) => l.startsWith('- '));
+        if (bulletStart > 0 && lines.length - bulletStart > 4) {
+          replaceMsgContentAt(
+            auxPortraitsMsgIdx,
+            lines.slice(0, bulletStart + 4).join('\n'),
+          );
+        }
+      }
+    }
+
+    if (totalTokens > effectiveInputBudget && auxChronicleMsgIdx >= 0) {
+      const raw = msgs[auxChronicleMsgIdx]?.content;
+      if (typeof raw === 'string') {
+        const lines = raw.split('\n');
+        if (lines.length > 6) {
+          replaceMsgContentAt(
+            auxChronicleMsgIdx,
+            [lines[0], ...lines.slice(-4)].join('\n'),
+          );
+        }
+      }
+    }
+
+    if (totalTokens > effectiveInputBudget && auxMemoryMsgIdx >= 0) {
+      const raw = msgs[auxMemoryMsgIdx]?.content;
+      if (typeof raw === 'string') {
+        const closedArcMarker = '[KÝ ỨC ARC ĐÃ ĐÓNG';
+        const markerPos = raw.indexOf(closedArcMarker);
+        if (markerPos > 0) {
+          replaceMsgContentAt(auxMemoryMsgIdx, raw.slice(0, markerPos).trim());
+        }
+      }
+    }
+
+    // Stage 3: Compact assistant turns outside the 2 newest turns, then drop them oldest-first
+    if (totalTokens > effectiveInputBudget) {
+      for (const tIdx of distinctHistoryTurns) {
+        if (totalTokens <= effectiveInputBudget) break;
+        if (droppedTurnIndices.has(tIdx) || tIdx >= turnIndex - 2) continue;
+        for (const h of historyMsgEntries) {
+          if (h.turnIdx === tIdx && h.role === 'assistant') {
+            const raw = msgs[h.msgIdx]?.content;
+            if (typeof raw === 'string' && raw.length > 1000) {
+              replaceMsgContentAt(
+                h.msgIdx,
+                compactOlderHistoryProse(raw, 950) || trimToCleanSentence(raw, 950),
+              );
+            }
+          }
+        }
+      }
+      for (const tIdx of distinctHistoryTurns) {
+        if (totalTokens <= effectiveInputBudget) break;
+        if (droppedTurnIndices.has(tIdx) || tIdx >= turnIndex - 2) continue;
+        droppedTurnIndices.add(tIdx);
+        for (const h of historyMsgEntries) {
+          if (h.turnIdx === tIdx) dropMsgAt(h.msgIdx);
+        }
+      }
+    }
+
+    // Stage 4: Under ultra-small Context Size (e.g. 8K), compact/drop down to latest turn & auxiliary blocks
+    if (totalTokens > effectiveInputBudget) {
+      if (auxPortraitsMsgIdx >= 0) dropMsgAt(auxPortraitsMsgIdx);
+    }
+    if (totalTokens > effectiveInputBudget) {
+      if (auxChronicleMsgIdx >= 0) dropMsgAt(auxChronicleMsgIdx);
+    }
+    if (totalTokens > effectiveInputBudget) {
+      if (auxMemoryMsgIdx >= 0) dropMsgAt(auxMemoryMsgIdx);
+    }
+    if (totalTokens > effectiveInputBudget) {
+      for (const tIdx of distinctHistoryTurns) {
+        if (totalTokens <= effectiveInputBudget) break;
+        if (droppedTurnIndices.has(tIdx)) continue;
+        if (tIdx < turnIndex - 1) {
+          droppedTurnIndices.add(tIdx);
+          for (const h of historyMsgEntries) {
+            if (h.turnIdx === tIdx) dropMsgAt(h.msgIdx);
+          }
+        } else {
+          for (const h of historyMsgEntries) {
+            if (h.turnIdx === tIdx && h.role === 'assistant') {
+              const raw = msgs[h.msgIdx]?.content;
+              if (typeof raw === 'string' && raw.length > 1200) {
+                replaceMsgContentAt(
+                  h.msgIdx,
+                  compactOlderHistoryProse(raw, 1100) ||
+                    trimToCleanSentence(raw, 1100),
+                );
+              }
+            }
+          }
+        }
+      }
+    }
+
+    if (droppedMsgIndices.size > 0) {
+      const firstKeptHistoryIdx = historyMsgEntries.find(
+        (h) => !droppedMsgIndices.has(h.msgIdx),
+      )?.msgIdx;
+      const compactedMsgs: ChatMessage[] = [];
+      for (let idx = 0; idx < msgs.length; idx += 1) {
+        if (droppedMsgIndices.has(idx)) continue;
+        if (
+          idx === firstKeptHistoryIdx &&
+          droppedTurnIndices.size > 0 &&
+          totalTokens + 55 <= effectiveInputBudget
+        ) {
+          compactedMsgs.push({
+            role: 'system',
+            content: `[Ngân sách Context Size (${contextBudgetTokens.toLocaleString('en-US')} tokens): Đã tự động cắt tỉa ${droppedTurnIndices.size} lượt lịch sử chat cũ nhất; bối cảnh & tuyến đang mở vẫn giữ nguyên trong Trí nhớ và Active Arcs.]`,
+          });
+        }
+        compactedMsgs.push(msgs[idx]);
+      }
+      return compactedMsgs;
+    }
   }
 
   return msgs;
@@ -5093,9 +5383,9 @@ export const CHAT_COMPLETIONS_MIN_TIMEOUT_MS = 180_000;
 export const CHAT_COMPLETIONS_CONNECT_TIMEOUT_MS = 240_000;
 export const CHAT_COMPLETIONS_STREAM_IDLE_TIMEOUT_MS = 180_000;
 export const CHAT_COMPLETIONS_STREAM_TOTAL_TIMEOUT_MS = 360_000;
-export const DEFAULT_CHAT_COMPLETIONS_MAX_TOKENS = 32_768;
-export const MIN_CHAT_COMPLETIONS_DEFAULT_MAX_TOKENS = 8_192;
-export const LONG_PROSE_MIN_MAX_TOKENS = 24_576;
+export const DEFAULT_CHAT_COMPLETIONS_MAX_TOKENS = DEFAULT_RESPONSE_LENGTH_TOKENS;
+export const MIN_CHAT_COMPLETIONS_DEFAULT_MAX_TOKENS = 4_096;
+export const LONG_PROSE_MIN_MAX_TOKENS = DEFAULT_RESPONSE_LENGTH_TOKENS;
 export const GEMINI_THINKING_BUDGET_CAP = 1536;
 const EMPTY_STREAM_MIN_SUBSTANTIVE_CHARS = 10;
 const EMPTY_STREAM_SILENT_RETRY_DELAY_MS = 600;
@@ -5107,37 +5397,21 @@ export function resolveChatCompletionsMaxTokens(
   config?: Partial<AppConfig> | null,
   requestedMaxTokens?: number,
   fallbackDefault = DEFAULT_CHAT_COMPLETIONS_MAX_TOKENS,
-  options?: { longProseEnabled?: boolean },
+  _options?: { longProseEnabled?: boolean },
 ): number | undefined {
-  const longProseFloor = options?.longProseEnabled
-    ? LONG_PROSE_MIN_MAX_TOKENS
-    : 0;
-  const configured =
-    typeof config?.maxTokens === 'number' && Number.isFinite(config.maxTokens)
-      ? Math.round(config.maxTokens)
-      : readStoredProxyMaxTokens();
-
-  if (configured !== undefined) {
-    if (configured <= 0) {
-      return undefined;
-    }
-    return longProseFloor > 0
-      ? Math.max(configured, longProseFloor)
-      : configured;
-  }
-
   if (
     typeof requestedMaxTokens === 'number' &&
     Number.isFinite(requestedMaxTokens) &&
-    requestedMaxTokens >= MIN_CHAT_COMPLETIONS_DEFAULT_MAX_TOKENS
+    requestedMaxTokens > 0
   ) {
-    return Math.max(Math.round(requestedMaxTokens), longProseFloor);
+    return Math.round(requestedMaxTokens);
   }
-  return Math.max(
-    DEFAULT_CHAT_COMPLETIONS_MAX_TOKENS,
-    fallbackDefault,
-    longProseFloor,
-  );
+
+  const configured = resolveEffectiveResponseLength(config);
+  if (configured <= 0) {
+    return undefined;
+  }
+  return configured || fallbackDefault;
 }
 
 async function waitBeforeSilentRetry(
@@ -5395,6 +5669,26 @@ export async function executeModelTurn(options: {
         continueFromExisting!.existingText,
       )
     : buildMessagesPayload(state, turnIndex);
+  {
+    const estInputTokens = estimateMessagesListTokens(rawMessages);
+    const contextBudget = resolveEffectiveContextSize(state.config);
+    const outLimit = resolveChatCompletionsMaxTokens(
+      state.config,
+      undefined,
+      DEFAULT_RESPONSE_LENGTH_TOKENS,
+    );
+    onLog(
+      `[Token Budget] Bộ nhớ đọc đầu vào: ~${estInputTokens.toLocaleString('en-US')}${
+        contextBudget > 0
+          ? ` / ${contextBudget.toLocaleString('en-US')} tokens`
+          : ' tokens (không giới hạn)'
+      } · Phản hồi tối đa: ${
+        outLimit !== undefined
+          ? `${outLimit.toLocaleString('en-US')} tokens`
+          : 'mặc định server'
+      }.`,
+    );
+  }
   const hasPrefill =
     !isContinueMode &&
     Boolean(
@@ -5552,8 +5846,7 @@ export async function executeModelTurn(options: {
           const targetMaxTokens = resolveChatCompletionsMaxTokens(
             state.config,
             undefined,
-            DEFAULT_CHAT_COMPLETIONS_MAX_TOKENS,
-            { longProseEnabled: isHighLengthProseConfig(state) },
+            DEFAULT_RESPONSE_LENGTH_TOKENS,
           );
 
           const buildRequestBodyForVariant = (
@@ -7406,9 +7699,20 @@ export async function runAiMemorySync(options: {
     .filter(Boolean)
     .slice(0, 15);
 
+  const existingActiveArcs = Array.from(
+    new Set(
+      (state.memory?.entries || [])
+        .filter((e) => (e.status || 'active') === 'active')
+        .map((e) => normalizeMemoryArcName(e.arc)),
+    ),
+  ).slice(0, 12);
+
   const existingMemoryTitles = (state.memory?.entries || [])
     .slice(0, 20)
-    .map((e) => `- ${e.title}: ${e.content.slice(0, 80)}`)
+    .map(
+      (e) =>
+        `- [${normalizeMemoryArcName(e.arc)} | ${normalizeMemoryArcStatus(e.status)}] ${e.title}: ${e.content.slice(0, 80)}${e.witnesses?.length ? ` (Nhân chứng: ${e.witnesses.join(', ')})` : ''}`,
+    )
     .join('\n');
 
   const existingStatesText = (state.memory?.characterStates || [])
@@ -7434,11 +7738,13 @@ export async function runAiMemorySync(options: {
   const activeClock = normalizeStoryClock(state.memory?.storyClock);
   const activeClockLabel = formatStoryClock(activeClock).fullLabel;
 
+  const memoryItemSchema =
+    '{"title":"Tiêu đề ngắn","arc":"Tên tuyến truyện","status":"active","event":"Tóm tắt sự kiện cốt lõi 1-2 câu","content":"Nội dung cô đọng 1-2 câu","witnesses":["Tên từng nhân vật có mặt chứng kiến"],"category":"event|relationship|promise|timeline|detail","entities":["Tên NV/địa điểm"],"importance":2}';
   const schemaHint =
     mode === 'both'
-      ? `{"memories":[{"title":"Tiêu đề ngắn","content":"Nội dung cô đọng 1-2 câu","category":"event|relationship|promise|timeline|detail","entities":["Tên NV/địa điểm"],"importance":2}],"states":[{"name":"Tên nhân vật","isMc":false,"location":"Vị trí hiện tại","mood":"Tâm trạng hiện tại","status":"Trạng thái/diễn biến mới nhất"}],"clockUpdate":{"elapsedMinutes":10,"explicitTime":"","note":"lý do ngắn"}}`
+      ? `{"memories":[${memoryItemSchema}],"states":[{"name":"Tên nhân vật","isMc":false,"location":"Vị trí hiện tại","mood":"Tâm trạng hiện tại","status":"Trạng thái/diễn biến mới nhất"}],"clockUpdate":{"elapsedMinutes":10,"explicitTime":"","note":"lý do ngắn"}}`
       : mode === 'memory'
-        ? `{"memories":[{"title":"Tiêu đề ngắn","content":"Nội dung cô đọng 1-2 câu","category":"event|relationship|promise|timeline|detail","entities":["Tên NV/địa điểm"],"importance":2}],"clockUpdate":{"elapsedMinutes":10,"explicitTime":"","note":"lý do ngắn"}}`
+        ? `{"memories":[${memoryItemSchema}],"clockUpdate":{"elapsedMinutes":10,"explicitTime":"","note":"lý do ngắn"}}`
         : `{"states":[{"name":"Tên nhân vật","isMc":false,"location":"Vị trí hiện tại","mood":"Tâm trạng hiện tại","status":"Trạng thái/diễn biến mới nhất"}],"clockUpdate":{"elapsedMinutes":10,"explicitTime":"","note":"lý do ngắn"}}`;
 
   const knownMobNames = (state.portraitBank?.portraits || [])
@@ -7452,7 +7758,7 @@ export async function runAiMemorySync(options: {
     .slice(0, 8);
 
   const systemPrompt =
-    'Bạn là trợ lý quản lý trí nhớ dài hạn, trạng thái & dòng thời gian cho truyện nhập vai tiếng Việt. Chỉ trả về DUY NHẤT một đối tượng JSON hợp lệ (không giải thích thêm, không thẻ <thinking>). Tuyệt đối chỉ ghi nhận nhân vật là CON NGƯỜI / THỰC THỂ NHÂN VẬT có mặt VÀ tương tác thực sự / giữ vai trò cụ thể trong cảnh. CHỐT SỰ THẬT VÀO STATE (LỜI NÓI ≠ SỰ THẬT): Lời nói dối, khoe khoang, hứa suông hoặc tuyên bố chưa kiểm chứng trong hội thoại (VD: NPC nói "ta đang giữ tàn phổ" hoặc người chơi nói "ta đã lấy được chìa khóa" khi hành động thực tế chưa diễn ra hoặc chưa xác nhận kết quả) CHỈ là lời nói — TUYỆT ĐỐI KHÔNG ghi nhận như sự thật vật lý, vật phẩm đã sở hữu, tiền bạc đã đổi hay bí mật đã mở khóa; nếu cần ghi nhớ lời nói đó, phải ghi rõ là "tuyên bố / nghi vấn trong thoại". TUYỆT ĐỐI KHÔNG đưa vào "states": lời bài hát/lyric, đoạn rap/4-bar/beat/drop, tên ca khúc/bài hát, câu chửi đùa/cảm thán/tiếng lóng ngắn rời rạc (VD: "Ngu Nè", "Trời Ơi", "Đồ Ngốc", "Yeah Yeah"...), tên gọi trêu đùa/chế tên/biệt danh biến thể của người chơi (VD: gọi Jacob Elordi là "Jacob Elordeep", Timothée Chalamet là "Lil Timmy", Central Cee là "Cench" — bắt buộc quy về tên gốc duy nhất, cấm tách thành NPC riêng), quần chúng/nhân vật nền vô danh (phục vụ, lễ tân, bảo vệ, tài xế, người qua đường, người đàn ông lạ, cô gái lạ, nhân viên hậu trường...), NPC phụ thoáng qua không có tương tác thực sự, NPC trùng vai trò thừa, tên công ty/tổ chức (SM, YG, JYP, HYBE...), địa điểm (Quán cà phê...), màu sắc, kênh giao tiếp ("nhóm chat", tin nhắn...), hay người chỉ xuất hiện qua tin nhắn nhóm chat hoặc bị nhắc thoáng qua. Không bao giờ bịa đặt sự có mặt của Nhân vật chính khi Nhân vật chính vắng mặt.';
+    'Bạn là trợ lý quản lý trí nhớ dài hạn 3 lớp (Arc · Sự kiện · Nhân chứng), trạng thái & dòng thời gian cho truyện nhập vai tiếng Việt. Chỉ trả về DUY NHẤT một đối tượng JSON hợp lệ (không giải thích thêm, không thẻ <thinking>). Tuyệt đối chỉ ghi nhận nhân vật là CON NGƯỜI / THỰC THỂ NHÂN VẬT có mặt VÀ tương tác thực sự / giữ vai trò cụ thể trong cảnh. CHỐT SỰ THẬT VÀO STATE (LỜI NÓI ≠ SỰ THẬT): Lời nói dối, khoe khoang, hứa suông hoặc tuyên bố chưa kiểm chứng trong hội thoại (VD: NPC nói "ta đang giữ tàn phổ" hoặc người chơi nói "ta đã lấy được chìa khóa" khi hành động thực tế chưa diễn ra hoặc chưa xác nhận kết quả) CHỈ là lời nói — TUYỆT ĐỐI KHÔNG ghi nhận như sự thật vật lý, vật phẩm đã sở hữu, tiền bạc đã đổi hay bí mật đã mở khóa; nếu cần ghi nhớ lời nói đó, phải ghi rõ là "tuyên bố / nghi vấn trong thoại". TUYỆT ĐỐI KHÔNG đưa vào "states": lời bài hát/lyric, đoạn rap/4-bar/beat/drop, tên ca khúc/bài hát, câu chửi đùa/cảm thán/tiếng lóng ngắn rời rạc (VD: "Ngu Nè", "Trời Ơi", "Đồ Ngốc", "Yeah Yeah"...), tên gọi trêu đùa/chế tên/biệt danh biến thể của người chơi (VD: gọi Jacob Elordi là "Jacob Elordeep", Timothée Chalamet là "Lil Timmy", Central Cee là "Cench" — bắt buộc quy về tên gốc duy nhất, cấm tách thành NPC riêng), quần chúng/nhân vật nền vô danh (phục vụ, lễ tân, bảo vệ, tài xế, người qua đường, người đàn ông lạ, cô gái lạ, nhân viên hậu trường...), NPC phụ thoáng qua không có tương tác thực sự, NPC trùng vai trò thừa, tên công ty/tổ chức (SM, YG, JYP, HYBE...), địa điểm (Quán cà phê...), màu sắc, kênh giao tiếp ("nhóm chat", tin nhắn...), hay người chỉ xuất hiện qua tin nhắn nhóm chat hoặc bị nhắc thoáng qua. Không bao giờ bịa đặt sự có mặt của Nhân vật chính khi Nhân vật chính vắng mặt.';
 
   const promptParts = [
     `Phân tích TRANG ${safeIdx + 1} dưới đây bằng tiếng Việt tự nhiên, chính xác.`,
@@ -7465,6 +7771,9 @@ export async function runAiMemorySync(options: {
       ? `Nhân vật gắn nhãn [Mob] (nhân vật nền — không cần thêm mới vào states nếu chỉ lướt qua): ${knownMobNames.join(', ')}.`
       : '',
     prevSceneSnippet ? `Bối cảnh trang trước (tham khảo): ${prevSceneSnippet}` : '',
+    existingActiveArcs.length && wantMemories
+      ? `Các tuyến truyện (Arc) đang mở hiện có (ưu tiên dùng đúng tên Arc nếu sự kiện thuộc cùng tuyến): ${existingActiveArcs.join(' | ')}.`
+      : '',
     existingMemoryTitles && wantMemories
       ? `Ký ức dài hạn đã lưu trước đó (tránh lặp lại y hệt, chỉ thêm chi tiết mới hoặc bước ngoặt mới):\n${existingMemoryTitles}`
       : '',
@@ -7476,7 +7785,7 @@ export async function runAiMemorySync(options: {
     cleanAi ? `[Diễn biến truyện]: ${trimToCleanSentence(cleanAi, 2600)}` : '',
     '--- YÊU CẦU ---',
     wantMemories
-      ? '- "memories": Trích xuất 1–4 mục TRÍ NHỚ DÀI HẠN THỰC SỰ ĐÁNG NHỚ trong trang này: sự kiện quan trọng = "event", mốc phát triển quan hệ = "relationship", lời hứa / giao ước / bí mật / sự thật che giấu = "promise", mốc thời gian/địa điểm mới = "timeline", vật phẩm / chi tiết cốt truyện then chốt = "detail". Ghi rõ "entities" (danh sách tên nhân vật/phe phái/địa điểm liên quan) và "importance" (3 = cốt lõi/lời hứa/bí mật/bước ngoặt lớn, 2 = quan trọng, 1 = bổ trợ). Chỉ ghi nhận đúng sự kiện vật lý/kết quả thực tế đã xác nhận; nếu chỉ là lời nói dối/khoe khoang/tuyên bố suông trong đối thoại thì KHÔNG ghi thành sự thật hay sở hữu vật phẩm; nếu không có gì mới đáng lưu dài hạn, trả mảng rỗng [].'
+      ? '- "memories": Trích xuất 1–4 mục TRÍ NHỚ DÀI HẠN THỰC SỰ ĐÁNG NHỚ trong trang này: sự kiện quan trọng = "event", mốc phát triển quan hệ = "relationship", lời hứa / giao ước / bí mật / sự thật che giấu = "promise", mốc thời gian/địa điểm mới = "timeline", vật phẩm / chi tiết cốt truyện then chốt = "detail". BẮT BUỘC điền rõ: (1) "arc": tên tuyến truyện ngắn gọn (tái sử dụng tên Arc đang mở nếu cùng mạch, mặc định "Mạch truyện chính"); (2) "status": "active" (đang tiếp diễn) hoặc "closed" (chỉ đặt "closed" khi tuyến/vụ việc đó đã khép lại hoàn toàn ở trang này); (3) "event" & "content": mô tả sự kiện vật lý/kết quả đã xác nhận; (4) "witnesses": LIỆT KÊ ĐẦY ĐỦ tên những nhân vật THỰC SỰ CÓ MẶT tại hiện trường và chứng kiến sự kiện/giao dịch/vật phẩm đó (bao gồm cả MC nếu có mặt; KHÔNG đưa người ở xa hay chỉ nhắn tin); (5) "entities" và "importance" (3 = cốt lõi/lời hứa/bí mật/bước ngoặt lớn, 2 = quan trọng, 1 = bổ trợ). Nếu chỉ là lời nói dối/khoe khoang/tuyên bố suông trong đối thoại thì KHÔNG ghi thành sự thật hay sở hữu vật phẩm; nếu không có gì mới đáng lưu dài hạn, trả mảng rỗng [].'
       : '',
     wantStates
       ? mcPresent
@@ -7547,14 +7856,30 @@ export async function runAiMemorySync(options: {
       if (!item || typeof item !== 'object') continue;
       const r = item as Record<string, unknown>;
       const title = String(r.title || '').trim();
-      const content = String(r.content || '').trim();
+      const rawEvent = String(r.event || '').trim();
+      const content = String(r.content || rawEvent || '').trim();
       if (!title && !content) continue;
       const rawCat = String(r.category || 'event').toLowerCase() as MemoryEntryCategory;
       const category = validCats.has(rawCat) ? rawCat : 'event';
+      const arc = normalizeMemoryArcName(
+        typeof r.arc === 'string' && r.arc.trim() ? r.arc : DEFAULT_MEMORY_ARC,
+      );
+      const status = normalizeMemoryArcStatus(r.status);
       const parsedEntities = sanitizeEntityList([
         ...(Array.isArray(r.entities) ? r.entities : []),
         ...detectMentionedEntities(`${title} ${content}`, allKnownNames),
       ]);
+      const parsedWitnesses = sanitizeEntityList(
+        [
+          ...(Array.isArray(r.witnesses) ? r.witnesses : []),
+          ...detectMentionedEntities(
+            `${title} ${content}`,
+            allKnownNames,
+            MAX_WITNESSES_PER_ENTRY,
+          ),
+        ],
+        MAX_WITNESSES_PER_ENTRY,
+      );
       const rawImp = Number(r.importance);
       const importance: 1 | 2 | 3 =
         rawImp === 1 || rawImp === 2 || rawImp === 3
@@ -7566,14 +7891,23 @@ export async function runAiMemorySync(options: {
               : 1;
       const finalTitle = title || content.slice(0, 48);
       const finalContent = content || title;
+      const finalEvent = rawEvent || finalContent;
       memories.push({
         title: finalTitle,
         content: finalContent,
+        event: finalEvent,
+        arc,
+        status,
+        witnesses: parsedWitnesses,
         category,
         turnIndex: safeIdx,
         ...(parsedEntities.length ? { entities: parsedEntities } : {}),
         importance,
-        keywords: extractMemoryKeywords(finalTitle, finalContent, parsedEntities),
+        keywords: extractMemoryKeywords(
+          `${arc} ${finalTitle}`,
+          finalContent,
+          [...parsedEntities, ...parsedWitnesses],
+        ),
         source: 'ai',
       });
     }
@@ -12958,7 +13292,7 @@ function trimToCleanSentence(text: string | undefined | null, maxLen: number): s
 }
 
 export function stripStoryPlanningAndMeta(raw: string): string {
-  let txt = String(raw || '');
+  let txt = stripHiddenSceneAuditTags(String(raw || ''));
   if (!txt.trim()) return '';
 
   // 1. Strip paired reasoning/system XML tags, private <wave_mind> / off-stage <wave_parallel> cards, and beat image prompt blocks

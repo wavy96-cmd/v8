@@ -138,10 +138,24 @@ const VALID_WARDROBE_SLOTS = new Set<ShowbizWardrobeSlot>([
 ]);
 
 export const PROXY_MAX_TOKENS_STORAGE_KEY = 'ark_lite_proxy_max_tokens';
-export const DEFAULT_PROXY_MAX_TOKENS = 32_768;
-export const MIN_PROXY_MAX_TOKENS_SLIDER = 2_048;
-export const MAX_PROXY_MAX_TOKENS_SLIDER = 65_536;
-export const STEP_PROXY_MAX_TOKENS_SLIDER = 1_024;
+export const DEFAULT_PROXY_MAX_TOKENS = 8_192;
+export const MIN_PROXY_MAX_TOKENS_SLIDER = 1_024;
+export const MAX_PROXY_MAX_TOKENS_SLIDER = 32_768;
+export const STEP_PROXY_MAX_TOKENS_SLIDER = 512;
+
+export const CONTEXT_SIZE_STORAGE_KEY = 'ark_lite_context_size';
+export const DEFAULT_CONTEXT_SIZE_TOKENS = 49_152;
+export const MIN_CONTEXT_SIZE_SLIDER = 8_192;
+export const MAX_CONTEXT_SIZE_SLIDER = 131_072;
+export const MAX_CONTEXT_SIZE_INPUT = 1_048_576;
+export const STEP_CONTEXT_SIZE_SLIDER = 2_048;
+
+export const RESPONSE_LENGTH_STORAGE_KEY = 'ark_lite_response_length';
+export const DEFAULT_RESPONSE_LENGTH_TOKENS = 8_192;
+export const MIN_RESPONSE_LENGTH_SLIDER = 1_024;
+export const MAX_RESPONSE_LENGTH_SLIDER = 32_768;
+export const MAX_RESPONSE_LENGTH_INPUT = 65_536;
+export const STEP_RESPONSE_LENGTH_SLIDER = 512;
 
 export const LONG_PROSE_STORAGE_KEY = 'ark_lite_long_prose_enabled';
 
@@ -164,10 +178,10 @@ export function writeStoredLongProseEnabled(enabled: boolean): void {
   }
 }
 
-export function readStoredProxyMaxTokens(): number | undefined {
+function readStoredNumericSetting(key: string): number | undefined {
   try {
     if (typeof localStorage === 'undefined') return undefined;
-    const raw = localStorage.getItem(PROXY_MAX_TOKENS_STORAGE_KEY);
+    const raw = localStorage.getItem(key);
     if (raw === null) return undefined;
     const trimmed = raw.trim();
     if (trimmed === '' || trimmed === '0') return 0;
@@ -181,24 +195,110 @@ export function readStoredProxyMaxTokens(): number | undefined {
   }
 }
 
-export function writeStoredProxyMaxTokens(value: number | undefined): void {
+function writeStoredNumericSetting(key: string, value: number | undefined): void {
   try {
     if (typeof localStorage === 'undefined') return;
     if (value === undefined) {
-      localStorage.removeItem(PROXY_MAX_TOKENS_STORAGE_KEY);
+      localStorage.removeItem(key);
       return;
     }
     if (!Number.isFinite(value) || value <= 0) {
-      localStorage.setItem(PROXY_MAX_TOKENS_STORAGE_KEY, '0');
+      localStorage.setItem(key, '0');
       return;
     }
-    localStorage.setItem(
-      PROXY_MAX_TOKENS_STORAGE_KEY,
-      String(Math.round(value)),
-    );
+    localStorage.setItem(key, String(Math.round(value)));
   } catch {
     // ignore storage quota/privacy mode errors
   }
+}
+
+export function readStoredProxyMaxTokens(): number | undefined {
+  return readStoredNumericSetting(PROXY_MAX_TOKENS_STORAGE_KEY);
+}
+
+export function writeStoredProxyMaxTokens(value: number | undefined): void {
+  writeStoredNumericSetting(PROXY_MAX_TOKENS_STORAGE_KEY, value);
+}
+
+export function readStoredContextSize(): number | undefined {
+  return readStoredNumericSetting(CONTEXT_SIZE_STORAGE_KEY);
+}
+
+export function writeStoredContextSize(value: number | undefined): void {
+  writeStoredNumericSetting(CONTEXT_SIZE_STORAGE_KEY, value);
+}
+
+export function readStoredResponseLength(): number | undefined {
+  return readStoredNumericSetting(RESPONSE_LENGTH_STORAGE_KEY);
+}
+
+export function writeStoredResponseLength(value: number | undefined): void {
+  writeStoredNumericSetting(RESPONSE_LENGTH_STORAGE_KEY, value);
+}
+
+export function clampContextSizeTokens(value: number): number {
+  if (!Number.isFinite(value) || value <= 0) return 0;
+  return Math.min(MAX_CONTEXT_SIZE_INPUT, Math.max(4_096, Math.round(value)));
+}
+
+export function clampResponseLengthTokens(value: number): number {
+  if (!Number.isFinite(value) || value <= 0) return 0;
+  return Math.min(MAX_RESPONSE_LENGTH_INPUT, Math.max(512, Math.round(value)));
+}
+
+export function resolveEffectiveContextSize(
+  config?: { contextSize?: number; maxTokens?: number } | null,
+): number {
+  if (
+    typeof config?.contextSize === 'number' &&
+    Number.isFinite(config.contextSize) &&
+    config.contextSize >= 0
+  ) {
+    return clampContextSizeTokens(config.contextSize);
+  }
+  const stored = readStoredContextSize();
+  if (stored !== undefined) {
+    return clampContextSizeTokens(stored);
+  }
+  const legacyMax =
+    typeof config?.maxTokens === 'number' &&
+    Number.isFinite(config.maxTokens) &&
+    config.maxTokens > 0
+      ? Math.round(config.maxTokens)
+      : readStoredProxyMaxTokens();
+  if (legacyMax !== undefined && legacyMax >= 65_536) {
+    return clampContextSizeTokens(legacyMax);
+  }
+  return DEFAULT_CONTEXT_SIZE_TOKENS;
+}
+
+export function resolveEffectiveResponseLength(
+  config?: { responseLength?: number; maxTokens?: number } | null,
+): number {
+  if (
+    typeof config?.responseLength === 'number' &&
+    Number.isFinite(config.responseLength) &&
+    config.responseLength >= 0
+  ) {
+    return clampResponseLengthTokens(config.responseLength);
+  }
+  const stored = readStoredResponseLength();
+  if (stored !== undefined) {
+    return clampResponseLengthTokens(stored);
+  }
+  const legacyMax =
+    typeof config?.maxTokens === 'number' &&
+    Number.isFinite(config.maxTokens) &&
+    config.maxTokens >= 0
+      ? Math.round(config.maxTokens)
+      : readStoredProxyMaxTokens();
+  if (legacyMax !== undefined) {
+    if (legacyMax <= 0) return 0;
+    if (legacyMax <= 16_384) {
+      return clampResponseLengthTokens(legacyMax);
+    }
+  }
+  return DEFAULT_RESPONSE_LENGTH_TOKENS;
 }
 
 function normalizeMusicCommentReplies(
@@ -3653,7 +3753,9 @@ export function createInitialState(): ArkState {
       showbizPhoneConfig: {},
       apiProtocol: 'openai',
       useServerProxy: true,
-      maxTokens: readStoredProxyMaxTokens() ?? DEFAULT_PROXY_MAX_TOKENS,
+      contextSize: resolveEffectiveContextSize(null),
+      responseLength: resolveEffectiveResponseLength(null),
+      maxTokens: resolveEffectiveResponseLength(null),
       imageProvider: 'seedream',
       seedreamUrl: '',
       seedreamApiKey: '',
@@ -4148,12 +4250,9 @@ export function hydrateArkStateFromPayload(
           typeof parsedConfig.useServerProxy === 'boolean'
             ? parsedConfig.useServerProxy
             : true,
-        maxTokens:
-          typeof parsedConfig.maxTokens === 'number' &&
-          Number.isFinite(parsedConfig.maxTokens) &&
-          parsedConfig.maxTokens >= 0
-            ? Math.round(parsedConfig.maxTokens)
-            : (readStoredProxyMaxTokens() ?? DEFAULT_PROXY_MAX_TOKENS),
+        contextSize: resolveEffectiveContextSize(parsedConfig),
+        responseLength: resolveEffectiveResponseLength(parsedConfig),
+        maxTokens: resolveEffectiveResponseLength(parsedConfig),
         customImageUrl:
           typeof parsedConfig.customImageUrl === 'string'
             ? parsedConfig.customImageUrl.trim()

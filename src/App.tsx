@@ -4,6 +4,7 @@
  */
 
 import {
+  Component,
   lazy,
   memo,
   Suspense,
@@ -12,6 +13,10 @@ import {
   useMemo,
   useRef,
   useState,
+  type ComponentType,
+  type ErrorInfo,
+  type LazyExoticComponent,
+  type ReactNode,
 } from 'react';
 import {
   ArrowLeft,
@@ -35,49 +40,134 @@ import { useResolvedMediaUrl } from './hooks/useResolvedMediaUrl';
 import { LobbyView } from './components/LobbyView';
 import type { BgPortraitStatus } from './components/PortraitBankPanel';
 
-const ChatView = lazy(() =>
+function isDynamicImportFetchError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err || '');
+  return /Failed to fetch dynamically imported module|Importing a module script failed|Loading chunk|Outdated Optimize Dep|error loading dynamically imported module/i.test(
+    msg,
+  );
+}
+
+function lazyWithRetry<T extends ComponentType<any>>(
+  importer: () => Promise<{ default: T }>,
+): LazyExoticComponent<T> {
+  return lazy(async () => {
+    const retryDelaysMs = [250, 600, 1100];
+    let lastError: unknown;
+    for (let attempt = 0; attempt <= retryDelaysMs.length; attempt += 1) {
+      try {
+        return await importer();
+      } catch (err) {
+        lastError = err;
+        if (!isDynamicImportFetchError(err) || attempt === retryDelaysMs.length) {
+          throw err;
+        }
+        await new Promise((resolve) =>
+          window.setTimeout(resolve, retryDelaysMs[attempt]),
+        );
+      }
+    }
+    throw lastError;
+  });
+}
+
+class LazyViewErrorBoundary extends Component<
+  { resetKey: string; children: ReactNode },
+  { hasError: boolean; errorMessage: string }
+> {
+  constructor(props: { resetKey: string; children: ReactNode }) {
+    super(props);
+    this.state = { hasError: false, errorMessage: '' };
+  }
+
+  static getDerivedStateFromError(error: unknown) {
+    return {
+      hasError: true,
+      errorMessage:
+        error instanceof Error
+          ? error.message
+          : 'Không thể tải module giao diện.',
+    };
+  }
+
+  componentDidUpdate(prevProps: { resetKey: string; children: ReactNode }) {
+    if (this.state.hasError && prevProps.resetKey !== this.props.resetKey) {
+      this.setState({ hasError: false, errorMessage: '' });
+    }
+  }
+
+  componentDidCatch(error: unknown, info: ErrorInfo) {
+    console.error('Lazy view load error:', error, info);
+  }
+
+  render() {
+    if (this.state.hasError) {
+      return (
+        <div className="flex min-h-[38vh] flex-col items-center justify-center gap-3 rounded-2xl border border-amber-400/25 bg-slate-950/90 px-6 py-10 text-center">
+          <p className="text-sm font-semibold text-amber-200">
+            Không thể tải giao diện (kết nối tạm gián đoạn hoặc máy chủ vừa cập nhật)
+          </p>
+          <p className="max-w-md text-xs text-slate-400 break-words">
+            {this.state.errorMessage}
+          </p>
+          <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+            <button
+              type="button"
+              onClick={() => window.location.reload()}
+              className="rounded-xl bg-amber-500/85 px-4 py-2 text-xs font-semibold text-slate-950 hover:bg-amber-400"
+            >
+              Tải lại trang
+            </button>
+          </div>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
+}
+
+const ChatView = lazyWithRetry(() =>
   import('./components/ChatView').then((m) => ({
     default: memo(m.ChatView),
   })),
 );
-const CompanionView = lazy(() =>
+const CompanionView = lazyWithRetry(() =>
   import('./components/CompanionView').then((m) => ({
     default: m.CompanionView,
   })),
 );
-const ConfigView = lazy(() =>
+const ConfigView = lazyWithRetry(() =>
   import('./components/ConfigView').then((m) => ({ default: m.ConfigView })),
 );
-const ConfirmModal = lazy(() =>
+const ConfirmModal = lazyWithRetry(() =>
   import('./components/ConfirmModal').then((m) => ({
     default: m.ConfirmModal,
   })),
 );
-const ContextView = lazy(() =>
+const ContextView = lazyWithRetry(() =>
   import('./components/ContextView').then((m) => ({ default: m.ContextView })),
 );
-const DataView = lazy(() =>
+const DataView = lazyWithRetry(() =>
   import('./components/DataView').then((m) => ({ default: m.DataView })),
 );
-const ImageSaveModal = lazy(() =>
+const ImageSaveModal = lazyWithRetry(() =>
   import('./components/ImageSaveModal').then((m) => ({
     default: m.ImageSaveModal,
   })),
 );
-const LobbyWallpaperModal = lazy(() =>
+const LobbyWallpaperModal = lazyWithRetry(() =>
   import('./components/LobbyWallpaperModal').then((m) => ({
     default: m.LobbyWallpaperModal,
   })),
 );
-const PresetView = lazy(() =>
+const PresetView = lazyWithRetry(() =>
   import('./components/PresetView').then((m) => ({ default: m.PresetView })),
 );
-const SwitchMainCharacterModal = lazy(() =>
+const SwitchMainCharacterModal = lazyWithRetry(() =>
   import('./components/SwitchMainCharacterModal').then((m) => ({
     default: m.SwitchMainCharacterModal,
   })),
 );
-const WorldSetupView = lazy(() =>
+const WorldSetupView = lazyWithRetry(() =>
   import('./components/WorldSetupView').then((m) => ({
     default: m.WorldSetupView,
   })),
@@ -12339,6 +12429,7 @@ export default function App() {
 
           {/* Active Screen */}
           <main>
+            <LazyViewErrorBoundary resetKey={state.activeView}>
             <Suspense fallback={<ViewLoadingFallback />}>
             {state.activeView === 'setup' && (
               <WorldSetupView
@@ -13386,6 +13477,7 @@ export default function App() {
               />
             )}
             </Suspense>
+            </LazyViewErrorBoundary>
           </main>
         </div>
       )}

@@ -6,7 +6,10 @@ import {
 } from '../utils/characterUtils';
 import { findMatchRanges } from '../utils/search';
 import { normalizeFootballLevelUpHud } from '../utils/footballMvuHelper';
-import { stripHiddenMvuTags } from '../utils/saveParser';
+import {
+  stripHiddenMvuTags,
+  stripHiddenSceneAuditTags,
+} from '../utils/saveParser';
 import { CharacterNameBadge } from './CharacterNameBadge';
 import { FateUiBlock } from './FateUiBlock';
 
@@ -478,7 +481,7 @@ function parseProseBlocks(
   showRawTags = false,
 ): ProseBlock[] {
   const mvuSafeInput = showRawTags
-    ? String(rawText || '')
+    ? stripHiddenSceneAuditTags(String(rawText || ''), { isStreaming })
     : stripHiddenMvuTags(String(rawText || ''), { isStreaming });
   const hudSafeInput = isStreaming
     ? mvuSafeInput

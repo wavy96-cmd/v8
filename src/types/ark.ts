@@ -5894,11 +5894,17 @@ export type MemoryImportance = 1 | 2 | 3;
 
 export type MemoryEntrySource = 'ai' | 'local' | 'manual' | 'compacted';
 
+export type MemoryArcStatus = 'active' | 'closed';
+
 export interface MemoryEntry {
   id: string;
   title: string;
   content: string;
   category: MemoryEntryCategory;
+  arc?: string;
+  status?: MemoryArcStatus;
+  event?: string;
+  witnesses?: string[];
   turnIndex?: number;
   pinned: boolean;
   entities?: string[];
@@ -6526,7 +6532,11 @@ export interface AppConfig {
   apiProtocol: ApiProtocol;
   /** Route external Proxy API requests through /api/proxy on the backend to avoid browser CORS errors (defaults to true). */
   useServerProxy?: boolean;
-  /** Tùy chọn ghi đè max_tokens gửi lên API /chat/completions nếu người dùng tự chỉnh (mặc định tối thiểu 16384) */
+  /** Ngân sách token tối đa cho toàn bộ prompt đầu vào (Context Size / Bộ nhớ đọc, mặc định 49152; 0 = không cắt tỉa) */
+  contextSize?: number;
+  /** Giới hạn token tối đa AI được phép phản hồi (Response Length / maxOutputTokens, mặc định 8192; 0 = mặc định server) */
+  responseLength?: number;
+  /** @deprecated Tùy chọn cũ — ưu tiên responseLength (giữ lại để tương thích ngược với save cũ) */
   maxTokens?: number;
   imageProvider?: ImageProvider;
   seedreamUrl: string;

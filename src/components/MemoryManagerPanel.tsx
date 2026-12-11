@@ -25,6 +25,7 @@ import {
 } from 'lucide-react';
 import type {
   CharacterStateSnapshot,
+  MemoryArcStatus,
   MemoryEntry,
   MemoryEntryCategory,
   MemoryManagerConfig,
@@ -32,10 +33,17 @@ import type {
   ViewName,
 } from '../types/ark';
 import {
+  closeMemoryArc,
   compactLongTermMemory,
+  DEFAULT_MEMORY_ARC,
   estimateMemoryFootprintBytes,
   extractMemoryKeywords,
   MAX_LONG_TERM_ENTRIES,
+  MAX_WITNESSES_PER_ENTRY,
+  normalizeMemoryArcName,
+  normalizeMemoryArcStatus,
+  reopenMemoryArc,
+  sanitizeEntityList,
 } from '../utils/longTermMemory';
 import { matchesQuery } from '../utils/search';
 import {
@@ -126,6 +134,9 @@ export function MemoryManagerPanel({
   const [categoryFilter, setCategoryFilter] = useState<
     'all' | MemoryEntryCategory
   >('all');
+  const [arcStatusFilter, setArcStatusFilter] = useState<
+    'all' | MemoryArcStatus
+  >('all');
   const [searchQuery, setSearchQuery] = useState('');
   const [compactFeedback, setCompactFeedback] = useState<string | null>(null);
 
@@ -148,7 +159,7 @@ export function MemoryManagerPanel({
         parts.push(`gộp ${res.removedDuplicates} mục trùng`);
       }
       if (res.compactedCount > 0) {
-        parts.push(`nén ${res.compactedCount} mục cũ`);
+        parts.push(`nén ${res.compactedCount} mục Arc đã đóng`);
       }
       if (res.prunedStates > 0) {
         parts.push(`gọn ${res.prunedStates} trạng thái`);
@@ -164,7 +175,7 @@ export function MemoryManagerPanel({
       );
     } else {
       setCompactFeedback(
-        'Trí nhớ dài hạn đã tối ưu và nằm gọn trong giới hạn dung lượng.',
+        'Các Arc đang mở giữ nguyên 100%; dữ liệu đã nằm gọn tối ưu.',
       );
     }
   };
@@ -174,12 +185,18 @@ export function MemoryManagerPanel({
   const [newMemTitle, setNewMemTitle] = useState('');
   const [newMemCategory, setNewMemCategory] =
     useState<MemoryEntryCategory>('event');
+  const [newMemArc, setNewMemArc] = useState(DEFAULT_MEMORY_ARC);
+  const [newMemStatus, setNewMemStatus] = useState<MemoryArcStatus>('active');
+  const [newMemWitnessesText, setNewMemWitnessesText] = useState('');
   const [newMemContent, setNewMemContent] = useState('');
 
   const [editingMemId, setEditingMemId] = useState<string | null>(null);
   const [editMemTitle, setEditMemTitle] = useState('');
   const [editMemCategory, setEditMemCategory] =
     useState<MemoryEntryCategory>('event');
+  const [editMemArc, setEditMemArc] = useState(DEFAULT_MEMORY_ARC);
+  const [editMemStatus, setEditMemStatus] = useState<MemoryArcStatus>('active');
+  const [editMemWitnessesText, setEditMemWitnessesText] = useState('');
   const [editMemContent, setEditMemContent] = useState('');
 
   // Character state add / edit state
@@ -301,10 +318,22 @@ export function MemoryManagerPanel({
   );
   const pendingOlderTurns = Math.max(0, cutoffOlderTurns - summarizedUpTo);
 
+  const availableArcNames = useMemo(() => {
+    const set = new Set<string>([DEFAULT_MEMORY_ARC]);
+    for (const entry of memory.entries || []) {
+      set.add(normalizeMemoryArcName(entry.arc));
+    }
+    return Array.from(set);
+  }, [memory.entries]);
+
   const filteredMemories = useMemo(() => {
     const q = searchQuery.trim();
     return [...(memory.entries || [])]
       .filter((e) => {
+        const entryStatus = normalizeMemoryArcStatus(e.status);
+        if (arcStatusFilter !== 'all' && entryStatus !== arcStatusFilter) {
+          return false;
+        }
         if (categoryFilter !== 'all' && e.category !== categoryFilter) {
           return false;
         }
@@ -312,6 +341,8 @@ export function MemoryManagerPanel({
           return (
             matchesQuery(e.title, q) ||
             matchesQuery(e.content, q) ||
+            matchesQuery(normalizeMemoryArcName(e.arc), q) ||
+            matchesQuery((e.witnesses || []).join(', '), q) ||
             matchesQuery(CATEGORY_META[e.category]?.label || '', q)
           );
         }
@@ -321,7 +352,35 @@ export function MemoryManagerPanel({
         if (a.pinned !== b.pinned) return a.pinned ? -1 : 1;
         return (b.updatedAt || 0) - (a.updatedAt || 0);
       });
-  }, [memory.entries, categoryFilter, searchQuery]);
+  }, [memory.entries, arcStatusFilter, categoryFilter, searchQuery]);
+
+  const groupedMemoryArcs = useMemo(() => {
+    const map = new Map<
+      string,
+      { arc: string; status: MemoryArcStatus; entries: MemoryEntry[]; latestAt: number }
+    >();
+    for (const entry of filteredMemories) {
+      const arc = normalizeMemoryArcName(entry.arc);
+      const status = normalizeMemoryArcStatus(entry.status);
+      const key = `${arc}__${status}`;
+      const existing = map.get(key);
+      if (existing) {
+        existing.entries.push(entry);
+        existing.latestAt = Math.max(existing.latestAt, entry.updatedAt || 0);
+      } else {
+        map.set(key, {
+          arc,
+          status,
+          entries: [entry],
+          latestAt: entry.updatedAt || 0,
+        });
+      }
+    }
+    return Array.from(map.values()).sort((a, b) => {
+      if (a.status !== b.status) return a.status === 'active' ? -1 : 1;
+      return b.latestAt - a.latestAt;
+    });
+  }, [filteredMemories]);
 
   const sortedStates = useMemo(() => {
     return (memory.characterStates || [])
@@ -332,16 +391,31 @@ export function MemoryManagerPanel({
       });
   }, [memory.characterStates]);
 
+  const parseWitnessesInput = (raw: string): string[] =>
+    sanitizeEntityList(
+      raw
+        .split(/[,;\n]+/)
+        .map((s) => s.trim())
+        .filter(Boolean),
+      MAX_WITNESSES_PER_ENTRY,
+    );
+
   const handleSaveNewMemory = () => {
     const title = newMemTitle.trim();
     const content = newMemContent.trim();
     if (!title && !content) return;
     const finalTitle = title || content.slice(0, 48);
     const finalContent = content || title;
+    const arc = normalizeMemoryArcName(newMemArc);
+    const witnesses = parseWitnessesInput(newMemWitnessesText);
     const entry: MemoryEntry = {
       id: `mem_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
       title: finalTitle,
       content: finalContent,
+      event: finalContent,
+      arc,
+      status: newMemStatus,
+      witnesses,
       category: newMemCategory,
       turnIndex: turnCount > 0 ? safeTurnIdx : undefined,
       pinned: false,
@@ -349,7 +423,7 @@ export function MemoryManagerPanel({
         newMemCategory === 'promise' || newMemCategory === 'relationship'
           ? 3
           : 2,
-      keywords: extractMemoryKeywords(finalTitle, finalContent),
+      keywords: extractMemoryKeywords(`${arc} ${finalTitle}`, finalContent, witnesses),
       source: 'manual',
       updatedAt: Date.now(),
     };
@@ -361,6 +435,8 @@ export function MemoryManagerPanel({
     );
     setNewMemTitle('');
     setNewMemContent('');
+    setNewMemWitnessesText('');
+    setNewMemStatus('active');
     setNewMemCategory('event');
     setAddingMemory(false);
   };
@@ -369,21 +445,48 @@ export function MemoryManagerPanel({
     const title = editMemTitle.trim();
     const content = editMemContent.trim();
     if (!title && !content) return;
+    const finalTitle = title || content.slice(0, 48);
+    const finalContent = content || title;
+    const arc = normalizeMemoryArcName(editMemArc);
+    const witnesses = parseWitnessesInput(editMemWitnessesText);
     onUpdateMemory((prev) => ({
       ...prev,
       entries: prev.entries.map((e) =>
         e.id === id
           ? {
               ...e,
-              title: title || content.slice(0, 48),
-              content: content || title,
+              title: finalTitle,
+              content: finalContent,
+              event: finalContent,
+              arc,
+              status: editMemStatus,
+              witnesses,
               category: editMemCategory,
+              keywords: extractMemoryKeywords(
+                `${arc} ${finalTitle}`,
+                finalContent,
+                [...(e.entities || []), ...witnesses],
+              ),
               updatedAt: Date.now(),
             }
           : e,
       ),
     }));
     setEditingMemId(null);
+  };
+
+  const handleToggleArcStatus = (arcName: string, currentStatus: MemoryArcStatus) => {
+    onUpdateMemory((prev) => {
+      if (currentStatus === 'active') {
+        const nextMem = closeMemoryArc(prev, arcName);
+        setCompactFeedback(
+          `Đã đóng Arc "${arcName}" và nén gọn lịch sử để tiết kiệm token.`,
+        );
+        return nextMem;
+      }
+      setCompactFeedback(`Đã mở lại Arc "${arcName}" vào danh sách hoạt động.`);
+      return reopenMemoryArc(prev, arcName);
+    });
   };
 
   const handleTogglePin = (id: string) => {
@@ -902,6 +1005,12 @@ export function MemoryManagerPanel({
             </div>
           )}
 
+          <datalist id="ark-memory-arc-suggestions">
+            {availableArcNames.map((arcName) => (
+              <option key={arcName} value={arcName} />
+            ))}
+          </datalist>
+
           {/* Add Memory Form */}
           {addingMemory && (
             <div className="space-y-2 rounded-xl bg-[#111b2c]/90 p-3 ring-1 ring-inset ring-sky-400/28">
@@ -927,6 +1036,33 @@ export function MemoryManagerPanel({
                   <option value="detail">Chi tiết</option>
                 </select>
               </div>
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+                <input
+                  type="text"
+                  list="ark-memory-arc-suggestions"
+                  value={newMemArc}
+                  onChange={(e) => setNewMemArc(e.target.value)}
+                  placeholder="Tên tuyến truyện (Arc)..."
+                  className="rounded-xl border border-white/[0.09] bg-[#0e1625]/85 px-2.5 py-1.5 text-xs text-slate-100 placeholder:text-slate-500 focus:border-sky-400/75 focus:outline-none focus:ring-2 focus:ring-sky-400/20 sm:col-span-2"
+                />
+                <select
+                  value={newMemStatus}
+                  onChange={(e) =>
+                    setNewMemStatus(e.target.value as MemoryArcStatus)
+                  }
+                  className="rounded-xl border border-white/[0.09] bg-[#0e1625]/85 px-2.5 py-1.5 text-xs text-slate-100 focus:border-sky-400/75 focus:outline-none focus:ring-2 focus:ring-sky-400/20"
+                >
+                  <option value="active">Arc đang mở (Active)</option>
+                  <option value="closed">Arc đã đóng (Closed)</option>
+                </select>
+              </div>
+              <input
+                type="text"
+                value={newMemWitnessesText}
+                onChange={(e) => setNewMemWitnessesText(e.target.value)}
+                placeholder="Nhân chứng có mặt (cách nhau dấu phẩy, VD: Lâm Mặc, Sở Thanh Uyển)..."
+                className="w-full rounded-xl border border-white/[0.09] bg-[#0e1625]/85 px-2.5 py-1.5 text-xs text-slate-100 placeholder:text-slate-500 focus:border-sky-400/75 focus:outline-none focus:ring-2 focus:ring-sky-400/20"
+              />
               <textarea
                 value={newMemContent}
                 onChange={(e) => setNewMemContent(e.target.value)}
@@ -960,6 +1096,29 @@ export function MemoryManagerPanel({
               <div className="flex flex-wrap items-center gap-1.5">
                 {(
                   [
+                    { id: 'all', label: 'Tất cả Arc' },
+                    { id: 'active', label: 'Arc Đang mở' },
+                    { id: 'closed', label: 'Arc Đã đóng' },
+                  ] as Array<{ id: 'all' | MemoryArcStatus; label: string }>
+                ).map((tab) => (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    onClick={() => setArcStatusFilter(tab.id)}
+                    className={`min-h-[28px] rounded-lg px-2.5 text-[11px] font-semibold transition-all ${
+                      arcStatusFilter === tab.id
+                        ? 'bg-emerald-500/18 text-emerald-100 ring-1 ring-inset ring-emerald-400/35'
+                        : 'bg-[#111b2c]/80 text-slate-400 ring-1 ring-inset ring-white/[0.06] hover:text-slate-200'
+                    }`}
+                  >
+                    {tab.label}
+                  </button>
+                ))}
+              </div>
+
+              <div className="flex flex-wrap items-center gap-1.5">
+                {(
+                  [
                     { id: 'all', label: 'Tất cả' },
                     { id: 'promise', label: 'Lời hứa / Bí mật' },
                     { id: 'relationship', label: 'Quan hệ' },
@@ -990,7 +1149,7 @@ export function MemoryManagerPanel({
                     type="text"
                     value={searchQuery}
                     onChange={(e) => setSearchQuery(e.target.value)}
-                    placeholder="Lọc nhanh ký ức (hỗ trợ không dấu)..."
+                    placeholder="Lọc nhanh theo Arc, nhân chứng hoặc nội dung..."
                     className="min-h-[34px] w-full rounded-xl border border-white/[0.09] bg-[#0e1625]/85 py-1 pl-8 pr-7 text-xs text-slate-100 placeholder:text-slate-500 focus:border-sky-400/75 focus:outline-none focus:ring-2 focus:ring-sky-400/20"
                   />
                   {searchQuery && (
@@ -1008,167 +1167,300 @@ export function MemoryManagerPanel({
             </div>
           )}
 
-          {/* Memory Entries List */}
-          {!filteredMemories.length ? (
+          {/* Memory Entries Grouped by Arc */}
+          {!groupedMemoryArcs.length ? (
             <div className="rounded-xl border border-dashed border-white/[0.10] bg-[#111b2c]/60 px-3 py-4 text-center text-xs text-slate-400">
               {memory.entries.length === 0
                 ? 'Chưa có mục ký ức nào. Bấm "Cập nhật ký ức" để AI trích xuất từ trang truyện hoặc bấm "Thêm" để tự ghi.'
                 : 'Không có mục ký ức nào khớp bộ lọc hiện tại.'}
             </div>
           ) : (
-            <div className="max-h-72 space-y-2 overflow-y-auto pr-0.5">
-              {filteredMemories.map((entry) => {
-                const meta = CATEGORY_META[entry.category] || CATEGORY_META.event;
-                const isEditing = editingMemId === entry.id;
+            <div className="max-h-80 space-y-3 overflow-y-auto pr-0.5">
+              {groupedMemoryArcs.map((group) => {
+                const isActiveArc = group.status === 'active';
                 return (
                   <div
-                    key={entry.id}
-                    className={`rounded-xl p-3 ring-1 ring-inset transition-colors ${
-                      entry.pinned
-                        ? 'bg-amber-500/[0.07] ring-amber-400/30'
-                        : 'bg-[#111b2c]/85 ring-white/[0.07]'
+                    key={`${group.arc}_${group.status}`}
+                    className={`space-y-2 rounded-xl p-2.5 ring-1 ring-inset ${
+                      isActiveArc
+                        ? 'bg-[#0e1829]/85 ring-emerald-400/20'
+                        : 'bg-[#0c1321]/80 ring-white/[0.07]'
                     }`}
                   >
-                    {isEditing ? (
-                      <div className="space-y-2">
-                        <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-3">
-                          <input
-                            type="text"
-                            value={editMemTitle}
-                            onChange={(e) => setEditMemTitle(e.target.value)}
-                            className="rounded-xl border border-sky-400/45 bg-[#0e1625]/85 px-2.5 py-1.5 text-xs text-slate-100 focus:outline-none focus:ring-2 focus:ring-sky-400/20 sm:col-span-2"
-                          />
-                          <select
-                            value={editMemCategory}
-                            onChange={(e) =>
-                              setEditMemCategory(
-                                e.target.value as MemoryEntryCategory,
-                              )
-                            }
-                            className="rounded-xl border border-sky-400/45 bg-[#0e1625]/85 px-2.5 py-1.5 text-xs text-slate-100 focus:outline-none focus:ring-2 focus:ring-sky-400/20"
-                          >
-                            <option value="event">Sự kiện</option>
-                            <option value="relationship">Quan hệ</option>
-                            <option value="promise">Lời hứa / Bí mật</option>
-                            <option value="timeline">Mốc thời gian</option>
-                            <option value="detail">Chi tiết</option>
-                          </select>
-                        </div>
-                        <textarea
-                          value={editMemContent}
-                          onChange={(e) => setEditMemContent(e.target.value)}
-                          rows={2}
-                          className="w-full rounded-xl border border-sky-400/45 bg-[#0e1625]/85 px-2.5 py-1.5 text-xs leading-relaxed text-slate-100 focus:outline-none focus:ring-2 focus:ring-sky-400/20"
-                        />
-                        <div className="flex justify-end gap-1.5">
-                          <button
-                            type="button"
-                            onClick={() => setEditingMemId(null)}
-                            className="min-h-[28px] rounded-lg bg-white/[0.055] px-2.5 text-[11px] font-semibold text-slate-300 ring-1 ring-inset ring-white/[0.08] hover:bg-white/[0.10] hover:text-white"
-                          >
-                            Hủy
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => handleSaveEditMemory(entry.id)}
-                            className="min-h-[28px] rounded-lg bg-emerald-500/16 px-2.5 text-[11px] font-semibold text-emerald-100 ring-1 ring-inset ring-emerald-400/30 hover:bg-emerald-500/24"
-                          >
-                            Lưu
-                          </button>
-                        </div>
+                    <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/[0.07] pb-2">
+                      <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+                        <span
+                          className={`rounded-md border px-1.5 py-0.5 text-[10px] font-semibold ${
+                            isActiveArc
+                              ? 'border-emerald-400/35 bg-emerald-500/15 text-emerald-200'
+                              : 'border-slate-400/30 bg-slate-500/15 text-slate-300'
+                          }`}
+                        >
+                          {isActiveArc ? 'Đang mở' : 'Đã đóng'}
+                        </span>
+                        <span className="truncate text-xs font-bold text-slate-100">
+                          {group.arc}
+                        </span>
+                        <span className="text-[10px] text-slate-400 tabular-nums">
+                          ({group.entries.length})
+                        </span>
                       </div>
-                    ) : (
-                      <>
-                        <div className="flex items-start justify-between gap-2">
-                          <div className="flex min-w-0 flex-wrap items-center gap-1.5">
-                            <span
-                              className={`rounded-md border px-1.5 py-0.5 text-[10px] font-semibold ${meta.badgeClass}`}
-                            >
-                              {meta.label}
-                            </span>
-                            {typeof entry.turnIndex === 'number' &&
-                              (onJumpToPage ? (
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    onJumpToPage(entry.turnIndex as number)
-                                  }
-                                  className="rounded-md bg-white/[0.06] px-1.5 py-0.5 text-[10px] font-medium text-sky-300 ring-1 ring-inset ring-white/[0.08] tabular-nums hover:bg-white/[0.12]"
-                                >
-                                  Trang {entry.turnIndex + 1}
-                                </button>
-                              ) : (
-                                <span className="text-[10px] text-slate-400 tabular-nums">
-                                  Trang {entry.turnIndex + 1}
-                                </span>
-                              ))}
-                            <span className="text-xs font-bold text-slate-100">
-                              {entry.title}
-                            </span>
-                          </div>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          handleToggleArcStatus(group.arc, group.status)
+                        }
+                        className={`min-h-[26px] rounded-lg px-2 text-[10px] font-semibold transition-colors whitespace-nowrap ${
+                          isActiveArc
+                            ? 'bg-white/[0.06] text-slate-300 ring-1 ring-inset ring-white/[0.10] hover:bg-amber-500/16 hover:text-amber-100'
+                            : 'bg-emerald-500/14 text-emerald-200 ring-1 ring-inset ring-emerald-400/28 hover:bg-emerald-500/22'
+                        }`}
+                      >
+                        {isActiveArc ? 'Đóng Arc & Nén' : 'Mở lại Arc'}
+                      </button>
+                    </div>
 
-                          <div className="flex shrink-0 items-center gap-1">
-                            <button
-                              type="button"
-                              title={entry.pinned ? 'Bỏ ghim' : 'Ghim ưu tiên gửi AI'}
-                              aria-label={entry.pinned ? 'Bỏ ghim' : 'Ghim'}
-                              onClick={() => handleTogglePin(entry.id)}
-                              className={`rounded-md p-1 transition-colors ${
-                                entry.pinned
-                                  ? 'bg-amber-500/20 text-amber-300'
-                                  : 'text-slate-400 hover:bg-white/[0.08] hover:text-slate-100'
-                              }`}
-                            >
-                              <Pin className="h-3.5 w-3.5" />
-                            </button>
-                            <button
-                              type="button"
-                              title="Sửa mục ký ức"
-                              aria-label="Sửa mục ký ức"
-                              onClick={() => {
-                                setEditingMemId(entry.id);
-                                setEditMemTitle(entry.title);
-                                setEditMemCategory(entry.category);
-                                setEditMemContent(entry.content);
-                              }}
-                              className="rounded-md p-1 text-slate-400 transition-colors hover:bg-white/[0.08] hover:text-slate-100"
-                            >
-                              <Pencil className="h-3.5 w-3.5" />
-                            </button>
-                            <button
-                              type="button"
-                              title="Xóa mục ký ức"
-                              aria-label="Xóa mục ký ức"
-                              onClick={() => handleDeleteMemory(entry.id)}
-                              className="rounded-md p-1 text-slate-400 transition-colors hover:bg-rose-500/15 hover:text-rose-300"
-                            >
-                              <Trash2 className="h-3.5 w-3.5" />
-                            </button>
-                          </div>
-                        </div>
-                        <p className="mt-1.5 text-xs leading-relaxed text-slate-300 whitespace-pre-wrap">
-                          {entry.content}
-                        </p>
-                        {((entry.entities && entry.entities.length > 0) ||
-                          entry.importance === 3) && (
-                          <div className="mt-1.5 flex flex-wrap items-center gap-1">
-                            {entry.importance === 3 && (
-                              <span className="rounded-md bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-amber-200 ring-1 ring-inset ring-amber-400/28">
-                                Cốt lõi
-                              </span>
+                    <div className="space-y-2">
+                      {group.entries.map((entry) => {
+                        const meta =
+                          CATEGORY_META[entry.category] || CATEGORY_META.event;
+                        const isEditing = editingMemId === entry.id;
+                        const witnesses = entry.witnesses || [];
+                        return (
+                          <div
+                            key={entry.id}
+                            className={`rounded-xl p-2.5 ring-1 ring-inset transition-colors ${
+                              entry.pinned
+                                ? 'bg-amber-500/[0.07] ring-amber-400/30'
+                                : 'bg-[#111b2c]/85 ring-white/[0.07]'
+                            }`}
+                          >
+                            {isEditing ? (
+                              <div className="space-y-2">
+                                <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-3">
+                                  <input
+                                    type="text"
+                                    value={editMemTitle}
+                                    onChange={(e) =>
+                                      setEditMemTitle(e.target.value)
+                                    }
+                                    className="rounded-xl border border-sky-400/45 bg-[#0e1625]/85 px-2.5 py-1.5 text-xs text-slate-100 focus:outline-none focus:ring-2 focus:ring-sky-400/20 sm:col-span-2"
+                                  />
+                                  <select
+                                    value={editMemCategory}
+                                    onChange={(e) =>
+                                      setEditMemCategory(
+                                        e.target.value as MemoryEntryCategory,
+                                      )
+                                    }
+                                    className="rounded-xl border border-sky-400/45 bg-[#0e1625]/85 px-2.5 py-1.5 text-xs text-slate-100 focus:outline-none focus:ring-2 focus:ring-sky-400/20"
+                                  >
+                                    <option value="event">Sự kiện</option>
+                                    <option value="relationship">Quan hệ</option>
+                                    <option value="promise">
+                                      Lời hứa / Bí mật
+                                    </option>
+                                    <option value="timeline">
+                                      Mốc thời gian
+                                    </option>
+                                    <option value="detail">Chi tiết</option>
+                                  </select>
+                                </div>
+                                <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-3">
+                                  <input
+                                    type="text"
+                                    list="ark-memory-arc-suggestions"
+                                    value={editMemArc}
+                                    onChange={(e) =>
+                                      setEditMemArc(e.target.value)
+                                    }
+                                    placeholder="Tên Arc..."
+                                    className="rounded-xl border border-sky-400/45 bg-[#0e1625]/85 px-2.5 py-1.5 text-xs text-slate-100 focus:outline-none focus:ring-2 focus:ring-sky-400/20 sm:col-span-2"
+                                  />
+                                  <select
+                                    value={editMemStatus}
+                                    onChange={(e) =>
+                                      setEditMemStatus(
+                                        e.target.value as MemoryArcStatus,
+                                      )
+                                    }
+                                    className="rounded-xl border border-sky-400/45 bg-[#0e1625]/85 px-2.5 py-1.5 text-xs text-slate-100 focus:outline-none focus:ring-2 focus:ring-sky-400/20"
+                                  >
+                                    <option value="active">Đang mở</option>
+                                    <option value="closed">Đã đóng</option>
+                                  </select>
+                                </div>
+                                <input
+                                  type="text"
+                                  value={editMemWitnessesText}
+                                  onChange={(e) =>
+                                    setEditMemWitnessesText(e.target.value)
+                                  }
+                                  placeholder="Nhân chứng (cách nhau dấu phẩy)..."
+                                  className="w-full rounded-xl border border-sky-400/45 bg-[#0e1625]/85 px-2.5 py-1.5 text-xs text-slate-100 focus:outline-none focus:ring-2 focus:ring-sky-400/20"
+                                />
+                                <textarea
+                                  value={editMemContent}
+                                  onChange={(e) =>
+                                    setEditMemContent(e.target.value)
+                                  }
+                                  rows={2}
+                                  className="w-full rounded-xl border border-sky-400/45 bg-[#0e1625]/85 px-2.5 py-1.5 text-xs leading-relaxed text-slate-100 focus:outline-none focus:ring-2 focus:ring-sky-400/20"
+                                />
+                                <div className="flex justify-end gap-1.5">
+                                  <button
+                                    type="button"
+                                    onClick={() => setEditingMemId(null)}
+                                    className="min-h-[28px] rounded-lg bg-white/[0.055] px-2.5 text-[11px] font-semibold text-slate-300 ring-1 ring-inset ring-white/[0.08] hover:bg-white/[0.10] hover:text-white"
+                                  >
+                                    Hủy
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      handleSaveEditMemory(entry.id)
+                                    }
+                                    className="min-h-[28px] rounded-lg bg-emerald-500/16 px-2.5 text-[11px] font-semibold text-emerald-100 ring-1 ring-inset ring-emerald-400/30 hover:bg-emerald-500/24"
+                                  >
+                                    Lưu
+                                  </button>
+                                </div>
+                              </div>
+                            ) : (
+                              <>
+                                <div className="flex items-start justify-between gap-2">
+                                  <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+                                    <span
+                                      className={`rounded-md border px-1.5 py-0.5 text-[10px] font-semibold ${meta.badgeClass}`}
+                                    >
+                                      {meta.label}
+                                    </span>
+                                    {typeof entry.turnIndex === 'number' &&
+                                      (onJumpToPage ? (
+                                        <button
+                                          type="button"
+                                          onClick={() =>
+                                            onJumpToPage(
+                                              entry.turnIndex as number,
+                                            )
+                                          }
+                                          className="rounded-md bg-white/[0.06] px-1.5 py-0.5 text-[10px] font-medium text-sky-300 ring-1 ring-inset ring-white/[0.08] tabular-nums hover:bg-white/[0.12]"
+                                        >
+                                          Trang {entry.turnIndex + 1}
+                                        </button>
+                                      ) : (
+                                        <span className="text-[10px] text-slate-400 tabular-nums">
+                                          Trang {entry.turnIndex + 1}
+                                        </span>
+                                      ))}
+                                    <span className="text-xs font-bold text-slate-100">
+                                      {entry.title}
+                                    </span>
+                                  </div>
+
+                                  <div className="flex shrink-0 items-center gap-1">
+                                    <button
+                                      type="button"
+                                      title={
+                                        entry.pinned
+                                          ? 'Bỏ ghim'
+                                          : 'Ghim ưu tiên gửi AI'
+                                      }
+                                      aria-label={
+                                        entry.pinned ? 'Bỏ ghim' : 'Ghim'
+                                      }
+                                      onClick={() => handleTogglePin(entry.id)}
+                                      className={`rounded-md p-1 transition-colors ${
+                                        entry.pinned
+                                          ? 'bg-amber-500/20 text-amber-300'
+                                          : 'text-slate-400 hover:bg-white/[0.08] hover:text-slate-100'
+                                      }`}
+                                    >
+                                      <Pin className="h-3.5 w-3.5" />
+                                    </button>
+                                    <button
+                                      type="button"
+                                      title="Sửa mục ký ức"
+                                      aria-label="Sửa mục ký ức"
+                                      onClick={() => {
+                                        setEditingMemId(entry.id);
+                                        setEditMemTitle(entry.title);
+                                        setEditMemCategory(entry.category);
+                                        setEditMemArc(
+                                          normalizeMemoryArcName(entry.arc),
+                                        );
+                                        setEditMemStatus(
+                                          normalizeMemoryArcStatus(
+                                            entry.status,
+                                          ),
+                                        );
+                                        setEditMemWitnessesText(
+                                          (entry.witnesses || []).join(', '),
+                                        );
+                                        setEditMemContent(entry.content);
+                                      }}
+                                      className="rounded-md p-1 text-slate-400 transition-colors hover:bg-white/[0.08] hover:text-slate-100"
+                                    >
+                                      <Pencil className="h-3.5 w-3.5" />
+                                    </button>
+                                    <button
+                                      type="button"
+                                      title="Xóa mục ký ức"
+                                      aria-label="Xóa mục ký ức"
+                                      onClick={() =>
+                                        handleDeleteMemory(entry.id)
+                                      }
+                                      className="rounded-md p-1 text-slate-400 transition-colors hover:bg-rose-500/15 hover:text-rose-300"
+                                    >
+                                      <Trash2 className="h-3.5 w-3.5" />
+                                    </button>
+                                  </div>
+                                </div>
+                                <p className="mt-1.5 text-xs leading-relaxed text-slate-300 whitespace-pre-wrap">
+                                  {entry.content}
+                                </p>
+                                {(witnesses.length > 0 ||
+                                  (entry.entities &&
+                                    entry.entities.length > 0) ||
+                                  entry.importance === 3) && (
+                                  <div className="mt-1.5 flex flex-wrap items-center gap-1">
+                                    {entry.importance === 3 && (
+                                      <span className="rounded-md bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-amber-200 ring-1 ring-inset ring-amber-400/28">
+                                        Cốt lõi
+                                      </span>
+                                    )}
+                                    {witnesses.length > 0 && (
+                                      <span className="text-[10px] font-medium text-emerald-300/90">
+                                        Nhân chứng:
+                                      </span>
+                                    )}
+                                    {witnesses.map((w) => (
+                                      <span
+                                        key={`w_${w}`}
+                                        className="rounded-md bg-emerald-500/12 px-1.5 py-0.5 text-[10px] font-medium text-emerald-200 ring-1 ring-inset ring-emerald-400/25"
+                                      >
+                                        {w}
+                                      </span>
+                                    ))}
+                                    {(entry.entities || [])
+                                      .filter((ent) => !witnesses.includes(ent))
+                                      .slice(0, 4)
+                                      .map((ent) => (
+                                        <span
+                                          key={ent}
+                                          className="rounded-md bg-white/[0.055] px-1.5 py-0.5 text-[10px] font-medium text-slate-300 ring-1 ring-inset ring-white/[0.07]"
+                                        >
+                                          {ent}
+                                        </span>
+                                      ))}
+                                  </div>
+                                )}
+                              </>
                             )}
-                            {(entry.entities || []).slice(0, 4).map((ent) => (
-                              <span
-                                key={ent}
-                                className="rounded-md bg-white/[0.055] px-1.5 py-0.5 text-[10px] font-medium text-slate-300 ring-1 ring-inset ring-white/[0.07]"
-                              >
-                                {ent}
-                              </span>
-                            ))}
                           </div>
-                        )}
-                      </>
-                    )}
+                        );
+                      })}
+                    </div>
                   </div>
                 );
               })}

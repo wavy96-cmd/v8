@@ -98,14 +98,25 @@ import {
   DEFAULT_LATENT_SAMPLER,
   DEFAULT_LATENT_SCALE,
   DEFAULT_LATENT_SIZE,
+  DEFAULT_CONTEXT_SIZE_TOKENS,
   DEFAULT_LATENT_STEPS,
-  DEFAULT_PROXY_MAX_TOKENS,
+  DEFAULT_RESPONSE_LENGTH_TOKENS,
   DEFAULT_SAFETY,
-  MAX_PROXY_MAX_TOKENS_SLIDER,
-  MIN_PROXY_MAX_TOKENS_SLIDER,
-  readStoredProxyMaxTokens,
-  STEP_PROXY_MAX_TOKENS_SLIDER,
+  MAX_CONTEXT_SIZE_INPUT,
+  MAX_CONTEXT_SIZE_SLIDER,
+  MAX_RESPONSE_LENGTH_INPUT,
+  MAX_RESPONSE_LENGTH_SLIDER,
+  MIN_CONTEXT_SIZE_SLIDER,
+  MIN_RESPONSE_LENGTH_SLIDER,
+  STEP_CONTEXT_SIZE_SLIDER,
+  STEP_RESPONSE_LENGTH_SLIDER,
+  clampContextSizeTokens,
+  clampResponseLengthTokens,
+  resolveEffectiveContextSize,
+  resolveEffectiveResponseLength,
+  writeStoredContextSize,
   writeStoredProxyMaxTokens,
+  writeStoredResponseLength,
 } from '../utils/storage';
 import {
   collectAllAvailablePortraits,
@@ -205,23 +216,18 @@ export const ConfigView = memo(function ConfigView({
   const [useServerProxy, setUseServerProxy] = useState<boolean>(
     shouldUseServerProxy(config),
   );
-  const [maxTokens, setMaxTokens] = useState<number>(() => {
-    if (
-      typeof config.maxTokens === 'number' &&
-      Number.isFinite(config.maxTokens) &&
-      config.maxTokens >= 0
-    ) {
-      return Math.round(config.maxTokens);
-    }
-    return readStoredProxyMaxTokens() ?? DEFAULT_PROXY_MAX_TOKENS;
+  const [contextSize, setContextSize] = useState<number>(() =>
+    resolveEffectiveContextSize(config),
+  );
+  const [contextSizeInput, setContextSizeInput] = useState<string>(() => {
+    const initial = resolveEffectiveContextSize(config);
+    return initial > 0 ? String(initial) : '';
   });
-  const [maxTokensInput, setMaxTokensInput] = useState<string>(() => {
-    const initial =
-      typeof config.maxTokens === 'number' &&
-      Number.isFinite(config.maxTokens) &&
-      config.maxTokens >= 0
-        ? Math.round(config.maxTokens)
-        : (readStoredProxyMaxTokens() ?? DEFAULT_PROXY_MAX_TOKENS);
+  const [responseLength, setResponseLength] = useState<number>(() =>
+    resolveEffectiveResponseLength(config),
+  );
+  const [responseLengthInput, setResponseLengthInput] = useState<string>(() => {
+    const initial = resolveEffectiveResponseLength(config);
     return initial > 0 ? String(initial) : '';
   });
   const [hapticFeedbackEnabled, setHapticFeedbackEnabled] = useState<boolean>(
@@ -420,14 +426,14 @@ export const ConfigView = memo(function ConfigView({
     setTaskModels(config.taskModels || {});
     setApiProtocol(config.apiProtocol || 'openai');
     setUseServerProxy(shouldUseServerProxy(config));
-    const syncedMaxTokens =
-      typeof config.maxTokens === 'number' &&
-      Number.isFinite(config.maxTokens) &&
-      config.maxTokens >= 0
-        ? Math.round(config.maxTokens)
-        : (readStoredProxyMaxTokens() ?? DEFAULT_PROXY_MAX_TOKENS);
-    setMaxTokens(syncedMaxTokens);
-    setMaxTokensInput(syncedMaxTokens > 0 ? String(syncedMaxTokens) : '');
+    const syncedContextSize = resolveEffectiveContextSize(config);
+    setContextSize(syncedContextSize);
+    setContextSizeInput(syncedContextSize > 0 ? String(syncedContextSize) : '');
+    const syncedResponseLength = resolveEffectiveResponseLength(config);
+    setResponseLength(syncedResponseLength);
+    setResponseLengthInput(
+      syncedResponseLength > 0 ? String(syncedResponseLength) : '',
+    );
     setHapticFeedbackEnabled(config.hapticFeedbackEnabled !== false);
     setAutoStoryBeatsEnabled(config.autoStoryBeatsEnabled !== false);
     setShowbizPhoneUiEnabled(Boolean(config.showbizPhoneUiEnabled));
@@ -570,6 +576,8 @@ export const ConfigView = memo(function ConfigView({
 
   const buildCurrentPayload = (overrides?: {
     useServerProxy?: boolean;
+    contextSize?: number;
+    responseLength?: number;
     maxTokens?: number;
     hapticFeedbackEnabled?: boolean;
     autoStoryBeatsEnabled?: boolean;
@@ -663,8 +671,20 @@ export const ConfigView = memo(function ConfigView({
         showbizPhoneConfig: config.showbizPhoneConfig,
         apiProtocol,
         useServerProxy: overrides?.useServerProxy ?? useServerProxy,
+        contextSize:
+          overrides?.contextSize !== undefined
+            ? overrides.contextSize
+            : contextSize,
+        responseLength:
+          overrides?.responseLength !== undefined
+            ? overrides.responseLength
+            : responseLength,
         maxTokens:
-          overrides?.maxTokens !== undefined ? overrides.maxTokens : maxTokens,
+          overrides?.maxTokens !== undefined
+            ? overrides.maxTokens
+            : overrides?.responseLength !== undefined
+              ? overrides.responseLength
+              : responseLength,
         hapticFeedbackEnabled:
           overrides?.hapticFeedbackEnabled ?? hapticFeedbackEnabled,
         autoStoryBeatsEnabled:
@@ -2563,101 +2583,285 @@ export const ConfigView = memo(function ConfigView({
           </div>
         )}
 
-        <div className="mt-3 rounded-xl border border-white/[0.08] bg-[#0e1625]/75 p-3">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <label
-              htmlFor="proxy-max-tokens-number"
-              className="text-xs font-semibold text-slate-100"
-            >
-              Độ dài phản hồi tối đa (Max Tokens)
-            </label>
-            <span
-              className={`inline-flex items-center rounded-md px-1.5 py-0.5 text-[10px] font-semibold tabular-nums ring-1 ring-inset ${
-                maxTokens > 0
-                  ? 'bg-sky-500/15 text-sky-200 ring-sky-400/30'
-                  : 'bg-slate-500/15 text-slate-300 ring-white/[0.12]'
-              }`}
-            >
-              {maxTokens > 0
-                ? `${maxTokens.toLocaleString('en-US')} tokens`
-                : 'Mặc định server'}
-            </span>
-          </div>
-          <div className="mt-2.5 flex flex-col gap-2 sm:flex-row sm:items-center sm:gap-3">
-            <input
-              type="range"
-              aria-label="Thanh trượt Độ dài phản hồi tối đa (Max Tokens)"
-              min={MIN_PROXY_MAX_TOKENS_SLIDER}
-              max={MAX_PROXY_MAX_TOKENS_SLIDER}
-              step={STEP_PROXY_MAX_TOKENS_SLIDER}
-              value={
-                maxTokens > 0
-                  ? Math.min(
-                      MAX_PROXY_MAX_TOKENS_SLIDER,
-                      Math.max(MIN_PROXY_MAX_TOKENS_SLIDER, maxTokens),
-                    )
-                  : DEFAULT_PROXY_MAX_TOKENS
-              }
-              onChange={(e) => {
-                const next = Math.round(Number(e.target.value));
-                if (!Number.isFinite(next) || next <= 0) return;
-                setMaxTokens(next);
-                setMaxTokensInput(String(next));
-                writeStoredProxyMaxTokens(next);
-                onSaveConfig(buildCurrentPayload({ maxTokens: next }));
-              }}
-              className={`h-2 w-full flex-1 cursor-pointer accent-sky-400 ${
-                maxTokens === 0 ? 'opacity-50' : ''
-              }`}
-            />
-            <input
-              id="proxy-max-tokens-number"
-              type="number"
-              inputMode="numeric"
-              min={0}
-              max={MAX_PROXY_MAX_TOKENS_SLIDER}
-              step={STEP_PROXY_MAX_TOKENS_SLIDER}
-              value={maxTokensInput}
-              placeholder="Mặc định server"
-              onChange={(e) => {
-                const raw = e.target.value;
-                setMaxTokensInput(raw);
-                const trimmed = raw.trim();
-                if (trimmed === '' || trimmed === '0') {
-                  setMaxTokens(0);
-                  writeStoredProxyMaxTokens(0);
-                  onSaveConfig(buildCurrentPayload({ maxTokens: 0 }));
-                  return;
+        <div className="mt-3 grid grid-cols-1 gap-3 md:grid-cols-2">
+          {/* Card 1: Context Size (Input Prompt Token Budget) */}
+          <div className="rounded-xl border border-white/[0.08] bg-[#0e1625]/75 p-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <label
+                htmlFor="proxy-context-size-number"
+                className="text-xs font-semibold text-slate-100"
+              >
+                Ngữ cảnh đầu vào (Context Size)
+              </label>
+              <span
+                className={`inline-flex items-center rounded-md px-1.5 py-0.5 text-[10px] font-semibold tabular-nums ring-1 ring-inset ${
+                  contextSize > 0
+                    ? 'bg-emerald-500/15 text-emerald-200 ring-emerald-400/30'
+                    : 'bg-slate-500/15 text-slate-300 ring-white/[0.12]'
+                }`}
+              >
+                {contextSize > 0
+                  ? `${contextSize.toLocaleString('en-US')} tokens`
+                  : 'Không giới hạn'}
+              </span>
+            </div>
+            <div className="mt-2 flex flex-wrap gap-1.5">
+              {[
+                { label: '16K', value: 16_384 },
+                { label: '32K', value: 32_768 },
+                { label: '48K', value: 49_152 },
+                { label: '64K', value: 65_536 },
+                { label: '128K', value: 131_072 },
+              ].map((preset) => (
+                <button
+                  key={preset.value}
+                  type="button"
+                  onClick={() => {
+                    setContextSize(preset.value);
+                    setContextSizeInput(String(preset.value));
+                    writeStoredContextSize(preset.value);
+                    onSaveConfig(
+                      buildCurrentPayload({ contextSize: preset.value }),
+                    );
+                  }}
+                  className={`rounded-lg px-2 py-1 text-[11px] font-semibold tabular-nums transition-colors ${
+                    contextSize === preset.value
+                      ? 'bg-emerald-500/22 text-emerald-100 ring-1 ring-inset ring-emerald-400/45'
+                      : 'bg-white/[0.05] text-slate-300 ring-1 ring-inset ring-white/[0.08] hover:bg-white/[0.10] hover:text-white'
+                  }`}
+                >
+                  {preset.label}
+                </button>
+              ))}
+            </div>
+            <div className="mt-2.5 flex flex-col gap-2 sm:flex-row sm:items-center sm:gap-2.5">
+              <input
+                type="range"
+                aria-label="Thanh trượt Ngữ cảnh đầu vào (Context Size)"
+                min={MIN_CONTEXT_SIZE_SLIDER}
+                max={MAX_CONTEXT_SIZE_SLIDER}
+                step={STEP_CONTEXT_SIZE_SLIDER}
+                value={
+                  contextSize > 0
+                    ? Math.min(
+                        MAX_CONTEXT_SIZE_SLIDER,
+                        Math.max(MIN_CONTEXT_SIZE_SLIDER, contextSize),
+                      )
+                    : DEFAULT_CONTEXT_SIZE_TOKENS
                 }
-                const parsed = Number(trimmed);
-                if (Number.isFinite(parsed) && parsed > 0) {
-                  const clamped = Math.min(
-                    MAX_PROXY_MAX_TOKENS_SLIDER,
-                    Math.round(parsed),
+                onChange={(e) => {
+                  const next = clampContextSizeTokens(Number(e.target.value));
+                  if (next <= 0) return;
+                  setContextSize(next);
+                  setContextSizeInput(String(next));
+                  writeStoredContextSize(next);
+                  onSaveConfig(buildCurrentPayload({ contextSize: next }));
+                }}
+                className={`h-2 w-full flex-1 cursor-pointer accent-emerald-400 ${
+                  contextSize === 0 ? 'opacity-50' : ''
+                }`}
+              />
+              <input
+                id="proxy-context-size-number"
+                type="number"
+                inputMode="numeric"
+                min={0}
+                max={MAX_CONTEXT_SIZE_INPUT}
+                step={STEP_CONTEXT_SIZE_SLIDER}
+                value={contextSizeInput}
+                placeholder="Không giới hạn"
+                onChange={(e) => {
+                  const raw = e.target.value;
+                  setContextSizeInput(raw);
+                  const trimmed = raw.trim();
+                  if (trimmed === '' || trimmed === '0') {
+                    setContextSize(0);
+                    writeStoredContextSize(0);
+                    onSaveConfig(buildCurrentPayload({ contextSize: 0 }));
+                    return;
+                  }
+                  const parsed = Number(trimmed);
+                  if (Number.isFinite(parsed) && parsed > 0) {
+                    const clamped = Math.min(
+                      MAX_CONTEXT_SIZE_INPUT,
+                      Math.round(parsed),
+                    );
+                    setContextSize(clamped);
+                    writeStoredContextSize(clamped);
+                    onSaveConfig(buildCurrentPayload({ contextSize: clamped }));
+                  }
+                }}
+                onBlur={() => {
+                  if (contextSize <= 0) {
+                    setContextSizeInput('');
+                  } else {
+                    const normalized = clampContextSizeTokens(contextSize);
+                    setContextSize(normalized);
+                    setContextSizeInput(String(normalized));
+                    writeStoredContextSize(normalized);
+                  }
+                }}
+                className="w-full rounded-xl border border-white/[0.09] bg-[#0b1220] px-2.5 py-1.5 text-sm font-medium tabular-nums text-slate-100 placeholder:text-slate-500 focus:border-emerald-400/75 focus:outline-none focus:ring-2 focus:ring-emerald-400/20 sm:w-32 sm:shrink-0"
+              />
+            </div>
+            <div className="mt-1.5 flex items-center justify-between text-[10px] tabular-nums text-slate-500">
+              <span>{MIN_CONTEXT_SIZE_SLIDER.toLocaleString('en-US')}</span>
+              <span>
+                Mặc định: {DEFAULT_CONTEXT_SIZE_TOKENS.toLocaleString('en-US')}
+              </span>
+              <span>{MAX_CONTEXT_SIZE_SLIDER.toLocaleString('en-US')}</span>
+            </div>
+            <p className="mt-1 text-[11px] leading-relaxed text-slate-400">
+              Bộ nhớ đọc tối đa cho toàn bộ prompt gửi lên AI (System, Lorebook, MVU, Trí nhớ &amp; Lịch sử chat). Tự động cắt tỉa lượt chat cũ / ký ức phụ nếu vượt ngân sách này (nhập <span className="font-mono text-slate-300">0</span> để tắt cắt tỉa).
+            </p>
+          </div>
+
+          {/* Card 2: Response Length (maxOutputTokens / max_tokens) */}
+          <div className="rounded-xl border border-white/[0.08] bg-[#0e1625]/75 p-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <label
+                htmlFor="proxy-response-length-number"
+                className="text-xs font-semibold text-slate-100"
+              >
+                Độ dài phản hồi (Response Length)
+              </label>
+              <span
+                className={`inline-flex items-center rounded-md px-1.5 py-0.5 text-[10px] font-semibold tabular-nums ring-1 ring-inset ${
+                  responseLength > 0
+                    ? 'bg-sky-500/15 text-sky-200 ring-sky-400/30'
+                    : 'bg-slate-500/15 text-slate-300 ring-white/[0.12]'
+                }`}
+              >
+                {responseLength > 0
+                  ? `${responseLength.toLocaleString('en-US')} tokens`
+                  : 'Mặc định server'}
+              </span>
+            </div>
+            <div className="mt-2 flex flex-wrap gap-1.5">
+              {[4_096, 6_144, 8_192, 12_288, 16_384].map((presetVal) => (
+                <button
+                  key={presetVal}
+                  type="button"
+                  onClick={() => {
+                    setResponseLength(presetVal);
+                    setResponseLengthInput(String(presetVal));
+                    writeStoredResponseLength(presetVal);
+                    writeStoredProxyMaxTokens(presetVal);
+                    onSaveConfig(
+                      buildCurrentPayload({
+                        responseLength: presetVal,
+                        maxTokens: presetVal,
+                      }),
+                    );
+                  }}
+                  className={`rounded-lg px-2 py-1 text-[11px] font-semibold tabular-nums transition-colors ${
+                    responseLength === presetVal
+                      ? 'bg-sky-500/22 text-sky-100 ring-1 ring-inset ring-sky-400/45'
+                      : 'bg-white/[0.05] text-slate-300 ring-1 ring-inset ring-white/[0.08] hover:bg-white/[0.10] hover:text-white'
+                  }`}
+                >
+                  {presetVal.toLocaleString('en-US')}
+                </button>
+              ))}
+            </div>
+            <div className="mt-2.5 flex flex-col gap-2 sm:flex-row sm:items-center sm:gap-2.5">
+              <input
+                type="range"
+                aria-label="Thanh trượt Độ dài phản hồi (Response Length)"
+                min={MIN_RESPONSE_LENGTH_SLIDER}
+                max={MAX_RESPONSE_LENGTH_SLIDER}
+                step={STEP_RESPONSE_LENGTH_SLIDER}
+                value={
+                  responseLength > 0
+                    ? Math.min(
+                        MAX_RESPONSE_LENGTH_SLIDER,
+                        Math.max(MIN_RESPONSE_LENGTH_SLIDER, responseLength),
+                      )
+                    : DEFAULT_RESPONSE_LENGTH_TOKENS
+                }
+                onChange={(e) => {
+                  const next = clampResponseLengthTokens(Number(e.target.value));
+                  if (next <= 0) return;
+                  setResponseLength(next);
+                  setResponseLengthInput(String(next));
+                  writeStoredResponseLength(next);
+                  writeStoredProxyMaxTokens(next);
+                  onSaveConfig(
+                    buildCurrentPayload({
+                      responseLength: next,
+                      maxTokens: next,
+                    }),
                   );
-                  setMaxTokens(clamped);
-                  writeStoredProxyMaxTokens(clamped);
-                  onSaveConfig(buildCurrentPayload({ maxTokens: clamped }));
-                }
-              }}
-              onBlur={() => {
-                if (maxTokens <= 0) {
-                  setMaxTokensInput('');
-                } else {
-                  setMaxTokensInput(String(maxTokens));
-                }
-              }}
-              className="w-full rounded-xl border border-white/[0.09] bg-[#0b1220] px-2.5 py-1.5 text-sm font-medium tabular-nums text-slate-100 placeholder:text-slate-500 focus:border-sky-400/75 focus:outline-none focus:ring-2 focus:ring-sky-400/20 sm:w-36 sm:shrink-0"
-            />
+                }}
+                className={`h-2 w-full flex-1 cursor-pointer accent-sky-400 ${
+                  responseLength === 0 ? 'opacity-50' : ''
+                }`}
+              />
+              <input
+                id="proxy-response-length-number"
+                type="number"
+                inputMode="numeric"
+                min={0}
+                max={MAX_RESPONSE_LENGTH_INPUT}
+                step={STEP_RESPONSE_LENGTH_SLIDER}
+                value={responseLengthInput}
+                placeholder="Mặc định server"
+                onChange={(e) => {
+                  const raw = e.target.value;
+                  setResponseLengthInput(raw);
+                  const trimmed = raw.trim();
+                  if (trimmed === '' || trimmed === '0') {
+                    setResponseLength(0);
+                    writeStoredResponseLength(0);
+                    writeStoredProxyMaxTokens(0);
+                    onSaveConfig(
+                      buildCurrentPayload({ responseLength: 0, maxTokens: 0 }),
+                    );
+                    return;
+                  }
+                  const parsed = Number(trimmed);
+                  if (Number.isFinite(parsed) && parsed > 0) {
+                    const clamped = Math.min(
+                      MAX_RESPONSE_LENGTH_INPUT,
+                      Math.round(parsed),
+                    );
+                    setResponseLength(clamped);
+                    writeStoredResponseLength(clamped);
+                    writeStoredProxyMaxTokens(clamped);
+                    onSaveConfig(
+                      buildCurrentPayload({
+                        responseLength: clamped,
+                        maxTokens: clamped,
+                      }),
+                    );
+                  }
+                }}
+                onBlur={() => {
+                  if (responseLength <= 0) {
+                    setResponseLengthInput('');
+                  } else {
+                    const normalized = clampResponseLengthTokens(responseLength);
+                    setResponseLength(normalized);
+                    setResponseLengthInput(String(normalized));
+                    writeStoredResponseLength(normalized);
+                    writeStoredProxyMaxTokens(normalized);
+                  }
+                }}
+                className="w-full rounded-xl border border-white/[0.09] bg-[#0b1220] px-2.5 py-1.5 text-sm font-medium tabular-nums text-slate-100 placeholder:text-slate-500 focus:border-sky-400/75 focus:outline-none focus:ring-2 focus:ring-sky-400/20 sm:w-32 sm:shrink-0"
+              />
+            </div>
+            <div className="mt-1.5 flex items-center justify-between text-[10px] tabular-nums text-slate-500">
+              <span>{MIN_RESPONSE_LENGTH_SLIDER.toLocaleString('en-US')}</span>
+              <span>
+                Mặc định:{' '}
+                {DEFAULT_RESPONSE_LENGTH_TOKENS.toLocaleString('en-US')}
+              </span>
+              <span>{MAX_RESPONSE_LENGTH_SLIDER.toLocaleString('en-US')}</span>
+            </div>
+            <p className="mt-1 text-[11px] leading-relaxed text-slate-400">
+              Số token tối đa AI được phép viết ra cho mỗi trang truyện + khối MVU (truyền vào <span className="font-mono text-slate-300">maxOutputTokens</span> / <span className="font-mono text-slate-300">max_tokens</span>). Xóa trống hoặc nhập <span className="font-mono text-slate-300">0</span> để dùng mặc định server.
+            </p>
           </div>
-          <div className="mt-1.5 flex items-center justify-between text-[10px] tabular-nums text-slate-500">
-            <span>{MIN_PROXY_MAX_TOKENS_SLIDER.toLocaleString('en-US')}</span>
-            <span>Mặc định: {DEFAULT_PROXY_MAX_TOKENS.toLocaleString('en-US')}</span>
-            <span>{MAX_PROXY_MAX_TOKENS_SLIDER.toLocaleString('en-US')}</span>
-          </div>
-          <p className="mt-1 text-[11px] leading-relaxed text-slate-400">
-            Để mặc định <span className="font-mono text-slate-300">16384</span> hoặc cao hơn nếu dùng preset suy nghĩ nhiều bước. Xóa trống hoặc nhập <span className="font-mono text-slate-300">0</span> để không gửi trường <span className="font-mono text-slate-300">max_tokens</span> (dùng mức mặc định của server).
-          </p>
         </div>
 
         <div className="mt-3 rounded-xl border border-white/[0.08] bg-[#0e1625]/75 p-3">
