@@ -284,8 +284,10 @@ import {
   buildXianxiaVrmmoMvuDirective,
   createDefaultXianxiaVrmmoMeta,
   extractXianxiaVrmmoHudFromText,
+  hasXianxiaOocTraitOverride,
   mergeMvuXianxiaVrmmoMeta,
   normalizeXianxiaVrmmoProfile,
+  patchXianxiaVrmmoHudTextWithSanitizedMeta,
   resolveXianxiaVrmmoProfile,
   sanitizeXianxiaVrmmoMeta,
   syncXianxiaVrmmoSnapshotFromMeta,
@@ -5928,7 +5930,9 @@ export function sanitizeMvuSnapshot(raw: unknown): MvuSnapshot | null {
       typeof rawEidolonVrmmo.spiritStones === 'string' ||
       typeof rawEidolonVrmmo.sectStatus === 'string';
     eidolonVrmmo = isXianxiaVariant
-      ? sanitizeXianxiaVrmmoMeta(rawEidolonVrmmo)
+      ? sanitizeXianxiaVrmmoMeta(rawEidolonVrmmo, undefined, {
+          preserveOmittedTraits: true,
+        })
       : preserveRawEidolonClassStringsOnParse(
           rawEidolonVrmmo,
           preserveRawEidolonGearStatsOnParse(
@@ -6336,6 +6340,8 @@ export function extractMvuStateFromText(
     previousMvu?: MvuSnapshot | null;
     mcName?: string;
     flavor?: MvuGenreFlavor;
+    userText?: string;
+    allowTraitOverride?: boolean;
     apocalypseProfile?: ApocalypseCharacterProfile | null;
     differentLifeProfile?: DifferentLifeProfile | null;
     khacBietVanTuongProfile?: KhacBietVanTuongProfile | null;
@@ -6725,18 +6731,29 @@ export function extractMvuStateFromText(
           )
         : null;
 
+    const allowXianxiaTraitOverride = Boolean(
+      options?.allowTraitOverride || hasXianxiaOocTraitOverride(options?.userText),
+    );
+    const xianxiaBaseSeed =
+      options?.previousMvu?.eidolonVrmmo ||
+      (options?.xianxiaVrmmoProfile
+        ? createDefaultXianxiaVrmmoMeta(
+            options.xianxiaVrmmoProfile,
+            options?.mcName,
+          )
+        : undefined);
     const xianxiaVrmmoHudMeta =
       hasXianxiaVrmmoHud || options?.flavor === 'xianxia_vrmmo'
         ? extractXianxiaVrmmoHudFromText(
             withoutDrafts,
-            parsedFromJson?.eidolonVrmmo ||
-              options?.previousMvu?.eidolonVrmmo ||
-              (options?.xianxiaVrmmoProfile
-                ? createDefaultXianxiaVrmmoMeta(
-                    options.xianxiaVrmmoProfile,
-                    options?.mcName,
-                  )
-                : undefined),
+            options?.previousMvu?.eidolonVrmmo ||
+              parsedFromJson?.eidolonVrmmo ||
+              xianxiaBaseSeed,
+            {
+              allowTraitOverride:
+                allowXianxiaTraitOverride || !options?.previousMvu?.eidolonVrmmo,
+              userText: options?.userText,
+            },
           )
         : null;
 
@@ -6892,10 +6909,30 @@ export function extractMvuStateFromText(
         );
       }
       if (xianxiaVrmmoHudMeta) {
-        const mergedXianxia = mergeMvuXianxiaVrmmoMeta(
-          options?.previousMvu?.eidolonVrmmo,
-          mergeMvuXianxiaVrmmoMeta(parsedFromJson.eidolonVrmmo, xianxiaVrmmoHudMeta),
+        const mergedIncoming = mergeMvuXianxiaVrmmoMeta(
+          parsedFromJson.eidolonVrmmo,
+          xianxiaVrmmoHudMeta,
+          {
+            allowTraitOverride:
+              allowXianxiaTraitOverride || !options?.previousMvu?.eidolonVrmmo,
+            userText: options?.userText,
+          },
         );
+        const mergedXianxia = options?.previousMvu?.eidolonVrmmo
+          ? mergeMvuXianxiaVrmmoMeta(
+              options.previousMvu.eidolonVrmmo,
+              mergedIncoming,
+              {
+                allowTraitOverride: allowXianxiaTraitOverride,
+                userText: options?.userText,
+              },
+            )
+          : xianxiaBaseSeed
+            ? mergeMvuXianxiaVrmmoMeta(xianxiaBaseSeed, mergedIncoming, {
+                allowTraitOverride: true,
+                userText: options?.userText,
+              })
+            : sanitizeXianxiaVrmmoMeta(mergedIncoming);
         return syncXianxiaVrmmoSnapshotFromMeta(
           mergedXianxia,
           parsedFromJson,
@@ -6977,10 +7014,25 @@ export function extractMvuStateFromText(
           parsedFromJson.eidolonVrmmo.modeVariant === 'xianxia_vrmmo' ||
           options?.flavor === 'xianxia_vrmmo'
         ) {
-          const mergedXianxia = mergeMvuXianxiaVrmmoMeta(
-            options?.previousMvu?.eidolonVrmmo,
-            parsedFromJson.eidolonVrmmo,
-          );
+          const mergedXianxia = options?.previousMvu?.eidolonVrmmo
+            ? mergeMvuXianxiaVrmmoMeta(
+                options.previousMvu.eidolonVrmmo,
+                parsedFromJson.eidolonVrmmo,
+                {
+                  allowTraitOverride: allowXianxiaTraitOverride,
+                  userText: options?.userText,
+                },
+              )
+            : xianxiaBaseSeed
+              ? mergeMvuXianxiaVrmmoMeta(
+                  xianxiaBaseSeed,
+                  parsedFromJson.eidolonVrmmo,
+                  {
+                    allowTraitOverride: true,
+                    userText: options?.userText,
+                  },
+                )
+              : sanitizeXianxiaVrmmoMeta(parsedFromJson.eidolonVrmmo);
           return syncXianxiaVrmmoSnapshotFromMeta(
             mergedXianxia,
             parsedFromJson,
@@ -7039,10 +7091,21 @@ export function extractMvuStateFromText(
         /👥\s*Đồng\s*đạo\s*&\s*NPC/i.test(withoutDrafts) ||
         /<\/mvu_state\s*>|<lk_choices\b/i.test(withoutDrafts);
       if (xianxiaClosedOrComplete) {
-        const mergedXianxia = mergeMvuXianxiaVrmmoMeta(
-          options?.previousMvu?.eidolonVrmmo,
-          xianxiaVrmmoHudMeta,
-        );
+        const mergedXianxia = options?.previousMvu?.eidolonVrmmo
+          ? mergeMvuXianxiaVrmmoMeta(
+              options.previousMvu.eidolonVrmmo,
+              xianxiaVrmmoHudMeta,
+              {
+                allowTraitOverride: allowXianxiaTraitOverride,
+                userText: options?.userText,
+              },
+            )
+          : xianxiaBaseSeed
+            ? mergeMvuXianxiaVrmmoMeta(xianxiaBaseSeed, xianxiaVrmmoHudMeta, {
+                allowTraitOverride: true,
+                userText: options?.userText,
+              })
+            : sanitizeXianxiaVrmmoMeta(xianxiaVrmmoHudMeta);
         return syncXianxiaVrmmoSnapshotFromMeta(
           mergedXianxia,
           options?.previousMvu,
@@ -7304,7 +7367,10 @@ export function resolveMvuSnapshotForPage(options: {
       if (!t) continue;
       let snap: MvuSnapshot | null = t.mvuState || null;
       const turnHudText = [t.rawAssistant, t.assistant].filter(Boolean).join('\n');
-      const hasEidolonHud = /\[EIDOLON:\s*ROYAL\s*ROAD/i.test(turnHudText);
+      const hasXianxiaHud =
+        /THÁI\s*SƠ\s*LINH\s*GIỚI|TU\s*TIÊN\s*VRMMO\s*HUD/i.test(turnHudText);
+      const hasEidolonHud =
+        !hasXianxiaHud && /\[EIDOLON:\s*ROYAL\s*ROAD/i.test(turnHudText);
       const hasKairoHud =
         /\[KAIRO\s*STUDIO/i.test(turnHudText) ||
         (/🏢\s*Studio\s*:/i.test(turnHudText) &&
@@ -7325,9 +7391,54 @@ export function resolveMvuSnapshotForPage(options: {
         }
       }
 
-      // ALWAYS parse the live `🎮 [EIDOLON: ROYAL ROAD ... HUD]` block directly for the viewed turn
-      // (including older saved pages like Page 27) and auto-sanitize NPCs/EXP so real HUD data overrides any stale/default MVU state.
-      if (hasEidolonHud) {
+      if (hasXianxiaHud) {
+        try {
+          const priorXianxiaMeta = findNearestPriorEidolonMeta(i - 1);
+          const parsedTurnXianxiaMeta =
+            snap?.eidolonVrmmo || t.mvuState?.eidolonVrmmo || null;
+          const hasManualEdit =
+            Boolean(t.mvuState?.eidolonVrmmo?.traitsManualEditAt) &&
+            Number(t.mvuState?.eidolonVrmmo?.traitsManualEditAt || 0) >=
+              Number(priorXianxiaMeta?.traitsManualEditAt || 0) &&
+            Number(t.mvuState?.eidolonVrmmo?.traitsManualEditAt || 0) !==
+              Number(priorXianxiaMeta?.traitsManualEditAt || 0);
+          const allowTurnTraitOverride =
+            hasManualEdit || hasXianxiaOocTraitOverride(t.user);
+          const seedMeta = hasManualEdit
+            ? parsedTurnXianxiaMeta
+            : priorXianxiaMeta || parsedTurnXianxiaMeta;
+          const hudXianxiaMeta = extractXianxiaVrmmoHudFromText(
+            turnHudText,
+            seedMeta,
+            {
+              allowTraitOverride: !hasManualEdit && allowTurnTraitOverride,
+              userText: t.user,
+            },
+          );
+          const candidateMeta = hasManualEdit
+            ? mergeMvuXianxiaVrmmoMeta(hudXianxiaMeta, parsedTurnXianxiaMeta, {
+                allowTraitOverride: true,
+                userText: t.user,
+              })
+            : mergeMvuXianxiaVrmmoMeta(parsedTurnXianxiaMeta, hudXianxiaMeta, {
+                allowTraitOverride: allowTurnTraitOverride,
+                userText: t.user,
+              });
+          const mergedXianxia = priorXianxiaMeta
+            ? mergeMvuXianxiaVrmmoMeta(priorXianxiaMeta, candidateMeta, {
+                allowTraitOverride: allowTurnTraitOverride,
+                userText: t.user,
+              })
+            : candidateMeta;
+          snap = syncXianxiaVrmmoSnapshotFromMeta(
+            mergedXianxia,
+            snap || t.mvuState || undefined,
+            snap?.destiny?.name || t.mvuState?.destiny?.name || mergedXianxia.ign,
+          );
+        } catch {
+          // Keep existing snap if live HUD override fails
+        }
+      } else if (hasEidolonHud) {
         try {
           const priorEidolonMeta = findNearestPriorEidolonMeta(i - 1);
           const parsedTurnEidolonMeta =
@@ -7371,11 +7482,23 @@ export function resolveMvuSnapshotForPage(options: {
           // Keep existing snap if live HUD override fails
         }
       } else if (snap?.eidolonVrmmo) {
-        if (snap.eidolonVrmmo.modeVariant === 'xianxia_vrmmo') {
-          const priorXianxiaMeta = findNearestPriorEidolonMeta(i - 1);
+        const priorMeta = findNearestPriorEidolonMeta(i - 1);
+        if (
+          snap.eidolonVrmmo.modeVariant === 'xianxia_vrmmo' ||
+          priorMeta?.modeVariant === 'xianxia_vrmmo'
+        ) {
+          const allowTurnTraitOverride =
+            hasXianxiaOocTraitOverride(t.user) ||
+            (Boolean(snap.eidolonVrmmo.traitsManualEditAt) &&
+              Number(snap.eidolonVrmmo.traitsManualEditAt || 0) !==
+                Number(priorMeta?.traitsManualEditAt || 0));
           const mergedXianxia = mergeMvuXianxiaVrmmoMeta(
-            priorXianxiaMeta,
+            priorMeta,
             snap.eidolonVrmmo,
+            {
+              allowTraitOverride: allowTurnTraitOverride,
+              userText: t.user,
+            },
           );
           snap = syncXianxiaVrmmoSnapshotFromMeta(
             mergedXianxia,
@@ -7383,12 +7506,11 @@ export function resolveMvuSnapshotForPage(options: {
             snap?.destiny?.name || mergedXianxia.ign,
           );
         } else {
-          const priorEidolonMeta = findNearestPriorEidolonMeta(i - 1);
           const preSanitizeMeta = snap.eidolonVrmmo;
           snap = sanitizeEidolonVrmmoState(snap, safeTurns.slice(0, i + 1));
           if (snap?.eidolonVrmmo) {
             const lockedMeta = preserveEidolonDetailedGearAcrossMerge(
-              priorEidolonMeta,
+              priorMeta,
               preserveEidolonDetailedGearAcrossMerge(
                 preSanitizeMeta,
                 snap.eidolonVrmmo,
@@ -8687,7 +8809,9 @@ export function sanitizeTurnsMvuSnapshots(
     if (
       t.mvuState?.eidolonVrmmo ||
       /\[EIDOLON:\s*ROYAL\s*ROAD/i.test(tHud) ||
-      (normalizedGenre === 'eidolon_vrmmo' && t.mvuState)
+      /THÁI\s*SƠ\s*LINH\s*GIỚI|TU\s*TIÊN\s*VRMMO\s*HUD/i.test(tHud) ||
+      ((normalizedGenre === 'eidolon_vrmmo' || normalizedGenre === 'xianxia_vrmmo') &&
+        t.mvuState)
     ) {
       lastEidolonTurnIdx = i;
       break;
@@ -8701,9 +8825,15 @@ export function sanitizeTurnsMvuSnapshots(
     const eidolonHudText = [turn?.rawAssistant, turn?.assistant]
       .filter(Boolean)
       .join('\n');
-    const hasEidolonHudInTurn = /\[EIDOLON:\s*ROYAL\s*ROAD/i.test(eidolonHudText);
+    const hasXianxiaHudInTurn =
+      /THÁI\s*SƠ\s*LINH\s*GIỚI|TU\s*TIÊN\s*VRMMO\s*HUD/i.test(eidolonHudText);
+    const hasEidolonHudInTurn =
+      !hasXianxiaHudInTurn && /\[EIDOLON:\s*ROYAL\s*ROAD/i.test(eidolonHudText);
 
-    if (!turn?.mvuState && !(hasEidolonHudInTurn && idx === lastEidolonTurnIdx)) {
+    if (
+      !turn?.mvuState &&
+      !((hasEidolonHudInTurn || hasXianxiaHudInTurn) && idx === lastEidolonTurnIdx)
+    ) {
       nextTurns.push(turn);
       continue;
     }
@@ -8711,18 +8841,29 @@ export function sanitizeTurnsMvuSnapshots(
     let working: MvuSnapshot =
       turn.mvuState ||
       (extractMvuStateFromText(eidolonHudText) as MvuSnapshot) ||
-      syncEidolonVrmmoSnapshotFromMeta(
-        resolveEidolonVrmmoMetaForTurn({
-          turnText: eidolonHudText,
-          existingMeta:
-            nextTurns.length > 0
-              ? nextTurns[nextTurns.length - 1]?.mvuState?.eidolonVrmmo || null
-              : null,
-          mcName: showbizContext?.mcName,
-        }) || createDefaultEidolonVrmmoMeta(undefined, showbizContext?.mcName),
-        undefined,
-        showbizContext?.mcName,
-      );
+      (hasXianxiaHudInTurn || normalizedGenre === 'xianxia_vrmmo'
+        ? syncXianxiaVrmmoSnapshotFromMeta(
+            extractXianxiaVrmmoHudFromText(
+              eidolonHudText,
+              nextTurns.length > 0
+                ? nextTurns[nextTurns.length - 1]?.mvuState?.eidolonVrmmo || null
+                : null,
+            ) || createDefaultXianxiaVrmmoMeta(undefined, showbizContext?.mcName),
+            undefined,
+            showbizContext?.mcName,
+          )
+        : syncEidolonVrmmoSnapshotFromMeta(
+            resolveEidolonVrmmoMetaForTurn({
+              turnText: eidolonHudText,
+              existingMeta:
+                nextTurns.length > 0
+                  ? nextTurns[nextTurns.length - 1]?.mvuState?.eidolonVrmmo || null
+                  : null,
+              mcName: showbizContext?.mcName,
+            }) || createDefaultEidolonVrmmoMeta(undefined, showbizContext?.mcName),
+            undefined,
+            showbizContext?.mcName,
+          ));
     let turnChanged = !turn.mvuState;
     let nextAssistantText = turn.assistant;
     let nextRawAssistantText = turn.rawAssistant;
@@ -8730,31 +8871,89 @@ export function sanitizeTurnsMvuSnapshots(
     const isXianxiaVrmmoTurn =
       normalizedGenre === 'xianxia_vrmmo' ||
       working.eidolonVrmmo?.modeVariant === 'xianxia_vrmmo' ||
-      /THÁI\s*SƠ\s*LINH\s*GIỚI|TU\s*TIÊN\s*VRMMO\s*HUD/i.test(eidolonHudText);
+      hasXianxiaHudInTurn;
     const isEidolonTurn =
       !isXianxiaVrmmoTurn &&
       (hasEidolonHudInTurn ||
         Boolean(working.eidolonVrmmo) ||
         normalizedGenre === 'eidolon_vrmmo');
-    if (isXianxiaVrmmoTurn && working.eidolonVrmmo) {
+    if (isXianxiaVrmmoTurn) {
       const prevTurnXianxia =
         nextTurns.length > 0
           ? nextTurns[nextTurns.length - 1]?.mvuState?.eidolonVrmmo || null
           : null;
+      const hasManualEdit =
+        Boolean(working.eidolonVrmmo?.traitsManualEditAt) &&
+        Number(working.eidolonVrmmo?.traitsManualEditAt || 0) !==
+          Number(prevTurnXianxia?.traitsManualEditAt || 0);
+      const allowTurnTraitOverride =
+        hasManualEdit || hasXianxiaOocTraitOverride(turn.user);
       const hudMeta = extractXianxiaVrmmoHudFromText(
         eidolonHudText,
-        working.eidolonVrmmo || prevTurnXianxia,
+        hasManualEdit
+          ? working.eidolonVrmmo
+          : prevTurnXianxia || working.eidolonVrmmo,
+        {
+          allowTraitOverride: !hasManualEdit && allowTurnTraitOverride,
+          userText: turn.user,
+        },
       );
-      const mergedXianxia = mergeMvuXianxiaVrmmoMeta(
-        prevTurnXianxia,
-        hudMeta || working.eidolonVrmmo,
-      );
-      working = syncXianxiaVrmmoSnapshotFromMeta(
-        mergedXianxia,
-        working,
-        showbizContext?.mcName || working.destiny?.name,
-      );
-      turnChanged = true;
+      const candidateMeta =
+        hudMeta && working.eidolonVrmmo
+          ? hasManualEdit
+            ? mergeMvuXianxiaVrmmoMeta(hudMeta, working.eidolonVrmmo, {
+                allowTraitOverride: true,
+                userText: turn.user,
+              })
+            : mergeMvuXianxiaVrmmoMeta(working.eidolonVrmmo, hudMeta, {
+                allowTraitOverride: allowTurnTraitOverride,
+                userText: turn.user,
+              })
+          : hudMeta || working.eidolonVrmmo;
+      if (candidateMeta) {
+        const mergedXianxia = mergeMvuXianxiaVrmmoMeta(
+          prevTurnXianxia,
+          candidateMeta,
+          {
+            allowTraitOverride: allowTurnTraitOverride,
+            userText: turn.user,
+          },
+        );
+        const syncedXianxia = syncXianxiaVrmmoSnapshotFromMeta(
+          mergedXianxia,
+          working,
+          showbizContext?.mcName || working.destiny?.name,
+        );
+        if (
+          JSON.stringify(syncedXianxia.eidolonVrmmo) !==
+          JSON.stringify(working.eidolonVrmmo)
+        ) {
+          working = syncedXianxia;
+          turnChanged = true;
+        }
+        if (idx === lastEidolonTurnIdx && working.eidolonVrmmo) {
+          if (typeof nextAssistantText === 'string' && nextAssistantText) {
+            const patchedA = patchXianxiaVrmmoHudTextWithSanitizedMeta(
+              nextAssistantText,
+              working.eidolonVrmmo,
+            );
+            if (patchedA !== nextAssistantText) {
+              nextAssistantText = patchedA;
+              turnChanged = true;
+            }
+          }
+          if (typeof nextRawAssistantText === 'string' && nextRawAssistantText) {
+            const patchedRaw = patchXianxiaVrmmoHudTextWithSanitizedMeta(
+              nextRawAssistantText,
+              working.eidolonVrmmo,
+            );
+            if (patchedRaw !== nextRawAssistantText) {
+              nextRawAssistantText = patchedRaw;
+              turnChanged = true;
+            }
+          }
+        }
+      }
     }
     if (isEidolonTurn) {
       try {
@@ -9243,6 +9442,8 @@ export function mergeMvuSnapshotPreservingHistory(options: {
   historicalTurns?: Turn[];
   currentTurnProse?: string;
   currentTurnRawAssistant?: string;
+  currentTurnUser?: string;
+  allowTraitOverride?: boolean;
   flavor: MvuGenreFlavor;
   lorebook?: WorldLorebookEntry[];
   mcName?: string;
@@ -9260,6 +9461,8 @@ export function mergeMvuSnapshotPreservingHistory(options: {
     historicalTurns = [],
     currentTurnProse = '',
     currentTurnRawAssistant = '',
+    currentTurnUser = '',
+    allowTraitOverride = false,
     flavor,
     lorebook,
     mcName,
@@ -9366,6 +9569,15 @@ export function mergeMvuSnapshotPreservingHistory(options: {
       return incoming.huangTianHouThu
         ? syncHuangTianHouThuSnapshotFromMeta(
             incoming.huangTianHouThu,
+            incoming,
+            mcName || incoming.destiny?.name,
+          )
+        : incoming;
+    }
+    if (flavor === 'xianxia_vrmmo') {
+      return incoming.eidolonVrmmo
+        ? syncXianxiaVrmmoSnapshotFromMeta(
+            sanitizeXianxiaVrmmoMeta(incoming.eidolonVrmmo),
             incoming,
             mcName || incoming.destiny?.name,
           )
@@ -10097,21 +10309,33 @@ export function mergeMvuSnapshotPreservingHistory(options: {
     basePrev.huangTianHouThu,
     incoming.huangTianHouThu,
   );
-  const rawMergedEidolonVrmmo = mergeMvuEidolonVrmmoMeta(
-    basePrev.eidolonVrmmo,
-    incoming.eidolonVrmmo,
-  );
-  const mergedEidolonVrmmo = rawMergedEidolonVrmmo
-    ? preserveEidolonDetailedGearAcrossMerge(
-        basePrev.eidolonVrmmo,
-        preserveEidolonDetailedGearAcrossMerge(
-          incoming.eidolonVrmmo,
-          rawMergedEidolonVrmmo,
+  const isXianxiaVrmmoMerge =
+    flavor === 'xianxia_vrmmo' ||
+    basePrev.eidolonVrmmo?.modeVariant === 'xianxia_vrmmo' ||
+    incoming.eidolonVrmmo?.modeVariant === 'xianxia_vrmmo' ||
+    /THÁI\s*SƠ\s*LINH\s*GIỚI|TU\s*TIÊN\s*VRMMO\s*HUD/i.test(
+      currentTurnRawAssistant || currentTurnProse || '',
+    );
+  const rawMergedEidolonVrmmo = isXianxiaVrmmoMerge
+    ? mergeMvuXianxiaVrmmoMeta(basePrev.eidolonVrmmo, incoming.eidolonVrmmo, {
+        allowTraitOverride:
+          allowTraitOverride || hasXianxiaOocTraitOverride(currentTurnUser),
+        userText: currentTurnUser,
+      })
+    : mergeMvuEidolonVrmmoMeta(basePrev.eidolonVrmmo, incoming.eidolonVrmmo);
+  const mergedEidolonVrmmo = isXianxiaVrmmoMerge
+    ? rawMergedEidolonVrmmo
+    : rawMergedEidolonVrmmo
+      ? preserveEidolonDetailedGearAcrossMerge(
+          basePrev.eidolonVrmmo,
+          preserveEidolonDetailedGearAcrossMerge(
+            incoming.eidolonVrmmo,
+            rawMergedEidolonVrmmo,
+            currentTurnProse || currentTurnRawAssistant,
+          ),
           currentTurnProse || currentTurnRawAssistant,
-        ),
-        currentTurnProse || currentTurnRawAssistant,
-      )
-    : undefined;
+        )
+      : undefined;
   const mergedKairoStudio = mergeMvuKairoStudioMeta(
     basePrev.kairoStudio,
     incoming.kairoStudio,
@@ -10214,6 +10438,13 @@ export function mergeMvuSnapshotPreservingHistory(options: {
   if (flavor === 'huang_tian_hou_thu' && mergedHuangTianHouThu) {
     return syncHuangTianHouThuSnapshotFromMeta(
       mergedHuangTianHouThu,
+      combinedSnapshot,
+      mcName || combinedSnapshot.destiny.name,
+    );
+  }
+  if (isXianxiaVrmmoMerge && mergedEidolonVrmmo) {
+    return syncXianxiaVrmmoSnapshotFromMeta(
+      mergedEidolonVrmmo,
       combinedSnapshot,
       mcName || combinedSnapshot.destiny.name,
     );

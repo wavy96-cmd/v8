@@ -806,7 +806,8 @@ export function resolveXianxiaRealmTier(
   const combined = `${realmText || ''} ${subStageText || ''}`
     .toLowerCase()
     .normalize('NFD')
-    .replace(/[\u0300-\u036f]/g, '');
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/đ/g, 'd');
 
   if (/dai\s*thua|hop\s*the|do\s*kiep|chan\s*tien/.test(combined)) {
     return XIANXIA_VRMMO_REALMS[7];
@@ -1718,14 +1719,17 @@ Do tổ chức tình báo trung lập **Thiên Cơ Các** biên soạn và phát
    - **Vị trí Bế Quan tự động**:
      + Nếu đang ở **Động phủ Tông Môn, viện riêng, phòng thuê an toàn tại Phường Thị/Tiên Thành** hoặc nơi có Tụ Linh Trận: bế quan ngay tại chỗ.
      + Nếu đang ở **ngoài hoang dã / sơn lâm / hải đảo**: hóa thân tự động tìm đến **nơi ẩn nấp an toàn gần nhất** (hang đá khuất, hốc cổ thụ, quán trọ thôn trấn hoặc tiền đồn gần nhất) rồi mới kết ấn bế quan, cập nhật vào \`seclusionLocationNote\` & \`offlineSeclusionNote\`.
-2. Tính Giờ Offline & Đồng Bộ Tu Vi Khi Online Trở Lại:
+2. Tính Giờ Offline & Đồng Bộ Tu Vi Khi Online Trở Lại (CHỈ CỘNG DỒN \`+\`, CẤM TÍNH LẠI TỪ VẠCH 0):
    - Khi MC kích hoạt thần thức kết nối lại Thái Sơ Linh Giới (\`isLoggedIn: false → true\`), hệ thống tự động đối chiếu **khoảng thời gian thực (\`realDatetime\`) đã trôi qua trong lúc offline** và quy đổi sang thời gian tu luyện trong Thái Sơ Linh Giới theo tỷ lệ cứng **1 ngày thực = 1 năm (365 ngày) Linh Giới** (~**1 giờ thực ≈ 15 ngày Linh Giới**).
-   - Từ thời gian quy đổi đó, hệ thống tính toán và **cộng dồn đồng bộ**:
-     + **Tu Vi / Tiến độ cảnh giới** (\`realmProgress\` % và đột phá tiểu cảnh giới nếu đủ căn cơ; ở ngưỡng đại cảnh giới như Trúc Cơ/Kim Đan/Nguyên Anh thì tích lũy tới đỉnh phong 100% để MC tự chủ động xung quan/dùng đan/độ kiếp khi online, không nhảy đại cảnh giới vô lý);
+   - **KHÓA CỘNG DỒN & BẢO VỆ MỘT CHIỀU (CHỐNG RỚT CẢNH GIỚI / TÔNG MÔN)**:
+     + **CHỈ CỘNG DỒN (\`tuViHienTai + tuViBeQuan\`)**: Tuyệt đối lấy **đúng cảnh giới, tiểu cảnh giới, % tiến độ hiện tại (\`realmProgress\`), thân phận Tông Môn (\`sectStatus\`) và độ thuần thục công pháp hiện có** làm điểm xuất phát rồi **CỘNG THÊM** phần thu được từ số giờ offline. **CẤM TUYỆT ĐỐI** tính điểm từ số giờ offline rồi gán đè ngược lại từ 0 (ví dụ MC đang ở \`Trúc Cơ\` và \`Đệ tử Nội Môn\` mà offline 12 giờ thì CHỈ được cộng thêm lên nền \`Trúc Cơ\` và giữ nguyên/thăng tiến \`Nội Môn\`, KHÔNG BAO GIỜ bị rớt ngược về \`Luyện Khí Tầng 7\` hay \`Ngoại Môn\`).
+     + **BẢO VỆ MỘT CHIỀU**: \`Cảnh giới\` (\`Luyện Khí → Trúc Cơ → Kim Đan → Nguyên Anh → Hóa Thần → Luyện Hư → Hợp Thể → Đại Thừa → Độ Kiếp → Chân Tiên\`) và \`Thân phận Tông Môn\` (\`Tán Tu Tự Do → Ký Danh/Tạp Dịch → Ngoại Môn → Nội Môn → Tinh Anh/Hạch Tâm → Chân Truyền → Chấp Sự/Hộ Pháp → Trưởng Lão/Phong Chủ → Chưởng Môn\`) chỉ được **giữ nguyên hoặc tăng tiến**, tuyệt đối không bao giờ sụt giảm trong lúc đồng bộ Bế Quan Offline → Online.
+   - Từ thời gian quy đổi đó, hệ thống **cộng dồn đồng bộ** lên nền hiện tại:
+     + **Tu Vi / Tiến độ cảnh giới** (\`realmProgress\` % cộng thêm từ mức hiện có, đột phá tiểu cảnh giới nếu vượt 100% và đủ căn cơ; ở ngưỡng đại cảnh giới như Trúc Cơ/Kim Đan/Nguyên Anh thì tích lũy tới đỉnh phong 100% để MC tự chủ động xung quan/dùng đan/độ kiếp khi online, không nhảy đại cảnh giới vô lý);
      + **Linh Lực** (\`survival.mp\` hồi phục đầy và tinh thuần hóa chân nguyên);
-     + **Độ Thuần Thục Công Pháp** (\`skills[].progress\` & thăng bậc \`Sơ cấp → Trung cấp → Cao cấp → Bậc thầy\` cho công pháp đang vận chuyển).
+     + **Độ Thuần Thục Công Pháp** (\`skills[].progress\` cộng thêm từ mức hiện có & thăng bậc \`Sơ cấp → Trung cấp → Cao cấp → Bậc thầy\` cho công pháp đang vận chuyển).
 3. Công Thức & 4 Yếu Tố Ảnh Hưởng Lượng Tu Vi Cộng Thêm:
-   - Lượng tu vi, linh lực và độ thuần thục công pháp nhận được **tỷ lệ thuận** với 4 yếu tố thực tế sau:
+   - Lượng tu vi, linh lực và độ thuần thục công pháp cộng thêm **tỷ lệ thuận** với 4 yếu tố thực tế sau:
      + **(a) Tổng thời gian offline**: Số giờ/ngày thực quy đổi sang số ngày/tháng/năm Linh Giới đã tĩnh tọa bế quan liên tục.
      + **(b) Nồng độ linh khí nơi bế quan**: \`Động phủ Tông Môn / Linh mạch thượng-trung đẳng / Có Tụ Linh Trận\` (hệ số cao vượt trội) > \`Động phủ tán tu / Linh tuyền tự nhiên\` > \`Phòng trọ Phường Thị / Tiên Thành\` > \`Nơi ẩn nấp ngoài hoang dã\` (linh khí loãng, hiệu suất thấp).
      + **(c) Phẩm cấp công pháp & tư chất / Linh Căn của MC**: Phẩm giai công pháp (\`Phàm Giai đại trà\` chậm hơn hẳn \`Hoàng Giai / Huyền Giai / Địa Giai\`), độ tinh thuần của **Linh Căn** (Đơn/Song/Tam/Tứ-Ngũ Linh Căn), **Ngộ Tính (WIS)** và **Căn Cốt**.
@@ -1735,7 +1739,7 @@ Do tổ chức tình báo trung lập **Thiên Cơ Các** biên soạn và phát
    - Ngay đầu lượt MC vừa đăng nhập trở lại Thái Sơ Linh Giới sau một khoảng offline, AI **BẮT BUỘC hiển thị một thông báo ngắn gọn từ Thiên Đạo / Hệ Thống Bế Quan** (văn phong tu tiên súc tích) ghi rõ:
      + **Tổng thời gian đã bế quan** (thời gian thực ↔ thời gian Linh Giới quy đổi);
      + **Nơi bế quan & nồng độ linh khí** (cùng công pháp/đan dược đã dùng nếu có);
-     + **Lượng Tu Vi (\`+xx%\`), Linh Lực & Độ Thuần Thục Công Pháp tăng thêm**, đồng bộ chính xác với \`HUD\` và \`<mvu_state>\`.`,
+     + **Lượng Tu Vi (\`+xx%\`), Linh Lực & Độ Thuần Thục Công Pháp cộng thêm trên nền hiện tại**, đồng bộ chính xác với \`HUD\` và \`<mvu_state>\`.`,
     enabled: true,
     constant: true,
     order: 93,

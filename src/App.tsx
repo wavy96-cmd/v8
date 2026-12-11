@@ -214,6 +214,7 @@ import {
   patchFootballHudTextWithMeta,
 } from './utils/footballMvuHelper';
 import { patchEidolonHudTextWithSanitizedMeta } from './utils/eidolonVrmmoMvuHelper';
+import { patchXianxiaVrmmoHudTextWithSanitizedMeta } from './utils/xianxiaVrmmoHelper';
 import {
   applyDirectMainCharacterSwitch,
   type DirectMcSwitchInput,
@@ -7293,6 +7294,7 @@ export default function App() {
               : null;
           const mvuMcNameForSave =
             getShowbizMcProfile(latest).name || latest.player?.name || '';
+          const mvuTurnUserText = latest.turns?.[resolvedTurnIndex]?.user || '';
           const rawExtractedMvuState = extractMvuStateFromText(
             rawFinalText || result.text || '',
             {
@@ -7303,6 +7305,8 @@ export default function App() {
               differentLifeProfile: latest.world?.differentLifeProfile,
               cyberpunkProfile: latest.world?.cyberpunkProfile,
               webnovelProfile: latest.world?.webnovelProfile,
+              xianxiaVrmmoProfile: latest.world?.xianxiaVrmmoProfile,
+              userText: mvuTurnUserText,
             },
           );
           if (rawExtractedMvuState && mvuEligibilityForSave.eligible) {
@@ -7312,6 +7316,7 @@ export default function App() {
                 incoming: rawExtractedMvuState,
                 previousMvu: previousMvuBeforeTurn,
                 historicalTurns: priorBranchTurnsForMvu,
+                currentTurnUser: mvuTurnUserText,
                 currentTurnProse: finalText || '',
                 currentTurnRawAssistant: rawFinalText || result.text || '',
                 flavor: mvuEligibilityForSave.flavor,
@@ -7390,6 +7395,21 @@ export default function App() {
               );
               if (rawFinalText) {
                 rawFinalText = patchEidolonHudTextWithSanitizedMeta(
+                  rawFinalText,
+                  extractedMvuState.eidolonVrmmo,
+                );
+              }
+            }
+            if (
+              mvuEligibilityForSave.flavor === 'xianxia_vrmmo' &&
+              extractedMvuState?.eidolonVrmmo
+            ) {
+              finalText = patchXianxiaVrmmoHudTextWithSanitizedMeta(
+                finalText,
+                extractedMvuState.eidolonVrmmo,
+              );
+              if (rawFinalText) {
+                rawFinalText = patchXianxiaVrmmoHudTextWithSanitizedMeta(
                   rawFinalText,
                   extractedMvuState.eidolonVrmmo,
                 );

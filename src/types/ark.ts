@@ -5439,6 +5439,8 @@ export interface MvuEidolonVrmmoMeta {
   offlineSeclusionNote?: string;
   /** Vị trí & nồng độ linh khí nơi nhân vật Bế Quan tự động khi offline */
   seclusionLocationNote?: string;
+  /** Mốc thời gian chỉnh tay Tứ Căn Cơ gần nhất (để khóa bất biến giá trị mới sau khi chỉnh tay) */
+  traitsManualEditAt?: number;
 }
 
 export type WorldRulePresetId = 'slow_cultivation';

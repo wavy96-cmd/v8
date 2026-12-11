@@ -161,6 +161,167 @@ export function resolveXianxiaVrmmoProfile(world?: WorldInfo): XianxiaVrmmoProfi
   return normalizeXianxiaVrmmoProfile(undefined);
 }
 
+function foldXianxiaVietnamese(text?: string): string {
+  return String(text || '')
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/đ/g, 'd')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function extractSubStageFromRealmLabel(
+  realmLabel?: string,
+  fallbackSubStage = 'Tầng 1',
+): string {
+  const clean = String(realmLabel || '').trim();
+  if (!clean) return fallbackSubStage;
+  if (clean.includes('·')) {
+    const parts = clean.split('·').map((s) => s.trim()).filter(Boolean);
+    if (parts.length > 1) return parts[parts.length - 1];
+  }
+  const subMatch =
+    /(Bán\s*bộ|Tầng\s*\d+|Cấp\s*\d+|Trọng\s*\d+|Sơ\s*kỳ|Trung\s*kỳ|Hậu\s*kỳ|Đỉnh\s*phong|Đại\s*viên\s*mãn|Viên\s*mãn)/i.exec(
+      clean,
+    );
+  if (subMatch) return subMatch[1].trim();
+  return fallbackSubStage;
+}
+
+export function computeXianxiaGranularRealmScore(
+  realmText?: string,
+  subStageText?: string,
+): number {
+  const foldedRealm = foldXianxiaVietnamese(realmText);
+  const foldedSub = foldXianxiaVietnamese(subStageText);
+  const realmHasSub =
+    /(?:tang|cap|trong)\s*\d+|so\s*ky|trung\s*ky|hau\s*ky|dinh\s*phong|vien\s*man|ban\s*bo/.test(
+      foldedRealm,
+    );
+  const combined = realmHasSub
+    ? foldedRealm
+    : `${foldedRealm} ${foldedSub}`.trim();
+  if (!combined) return -1;
+
+  // Handle "Bán bộ <Cảnh giới lớn>" before matching the major realm itself
+  if (/(?:ban\s*bo|nua\s*buoc)\s*chan\s*tien/.test(combined)) return 911;
+  if (/(?:ban\s*bo|nua\s*buoc)\s*do\s*kiep/.test(combined)) return 811;
+  if (/(?:ban\s*bo|nua\s*buoc)\s*dai\s*thua/.test(combined)) return 711;
+  if (/(?:ban\s*bo|nua\s*buoc)\s*hop\s*the/.test(combined)) return 611;
+  if (/(?:ban\s*bo|nua\s*buoc)\s*luyen\s*hu/.test(combined)) return 511;
+  if (/(?:ban\s*bo|nua\s*buoc)\s*hoa\s*than/.test(combined)) return 411;
+  if (/(?:ban\s*bo|nua\s*buoc)\s*nguyen\s*anh/.test(combined)) return 311;
+  if (/(?:ban\s*bo|nua\s*buoc)\s*(?:kim\s*dan|ket\s*dan)/.test(combined)) return 211;
+  if (/(?:ban\s*bo|nua\s*buoc)\s*truc\s*co/.test(combined)) return 111;
+
+  let majorBase = -1;
+  if (/chan\s*tien|tien\s*nhan/.test(combined)) majorBase = 1000;
+  else if (/do\s*kiep/.test(combined)) majorBase = 900;
+  else if (/dai\s*thua/.test(combined)) majorBase = 800;
+  else if (/hop\s*the/.test(combined)) majorBase = 700;
+  else if (/luyen\s*hu/.test(combined)) majorBase = 600;
+  else if (/hoa\s*than/.test(combined)) majorBase = 500;
+  else if (/nguyen\s*anh/.test(combined)) majorBase = 400;
+  else if (/kim\s*dan|ket\s*dan/.test(combined)) majorBase = 300;
+  else if (/truc\s*co/.test(combined)) majorBase = 200;
+  else if (/luyen\s*khi|dan\s*khi|nhap\s*dao/.test(combined)) majorBase = 100;
+
+  if (majorBase < 0) return -1;
+
+  let subScore = 1;
+  const layerMatch = /(?:tang|cap|trong)\s*(\d+)/.exec(combined);
+  if (layerMatch) {
+    subScore = Math.max(1, Math.min(10, Number(layerMatch[1]) || 1));
+  } else if (/dinh\s*phong|dai\s*vien\s*man|vien\s*man/.test(combined)) {
+    subScore = 10;
+  } else if (/hau\s*ky/.test(combined)) {
+    subScore = 8;
+  } else if (/trung\s*ky/.test(combined)) {
+    subScore = 5;
+  } else if (/so\s*ky/.test(combined)) {
+    subScore = 2;
+  }
+
+  return majorBase + subScore;
+}
+
+export function computeXianxiaSectRankScore(sectText?: string): number {
+  const s = foldXianxiaVietnamese(sectText);
+  if (!s) return -1;
+  if (/chuong\s*mon|tong\s*chu|thai\s*thuong|mon\s*chu|giao\s*chu/.test(s)) return 9;
+  if (/thanh\s*tu|thanh\s*nu|thieu\s*tong\s*chu|pho\s*tong\s*chu|thieu\s*chu/.test(s)) return 8;
+  if (/truong\s*lao|phong\s*chu|duong\s*chu|lau\s*chu|dien\s*chu/.test(s)) return 7;
+  if (/chap\s*su|ho\s*phap|chinh\s*su/.test(s)) return 6;
+  if (/chan\s*truyen|dich\s*truyen|than\s*truyen/.test(s)) return 5;
+  if (/tinh\s*anh|hach\s*tam/.test(s)) return 4;
+  if (/noi\s*mon/.test(s)) return 3;
+  if (/ngoai\s*mon/.test(s)) return 2;
+  if (/ky\s*danh|tap\s*dich|thi\s*luyen|ung\s*vien/.test(s)) return 1;
+  if (/tan\s*tu|chua\s*gia\s*nhap|tu\s*do/.test(s)) return 0;
+  return -1;
+}
+
+const XIANXIA_SKILL_RANK_ORDER: Record<EidolonSkillRank, number> = {
+  'Sơ cấp': 1,
+  'Trung cấp': 2,
+  'Cao cấp': 3,
+  'Bậc thầy': 4,
+};
+
+function mergeXianxiaSkillsMonotonic(
+  prevSkills: EidolonSkillMasteryItem[] | undefined,
+  incomingSkills: EidolonSkillMasteryItem[] | undefined,
+  lockProgressRegression: boolean,
+): EidolonSkillMasteryItem[] {
+  const result: EidolonSkillMasteryItem[] = [];
+  const idxByKey = new Map<string, number>();
+  const keyOf = (name: string): string =>
+    foldXianxiaVietnamese(name).replace(/\([^)]*\)/g, '').trim() ||
+    foldXianxiaVietnamese(name);
+
+  for (const prev of prevSkills || []) {
+    if (!prev?.name) continue;
+    const k = keyOf(prev.name);
+    if (!k || idxByKey.has(k)) continue;
+    idxByKey.set(k, result.length);
+    result.push({ ...prev });
+  }
+
+  for (const inc of incomingSkills || []) {
+    if (!inc?.name) continue;
+    const k = keyOf(inc.name);
+    if (!k) continue;
+    const existingIdx = idxByKey.get(k);
+    if (existingIdx === undefined) {
+      idxByKey.set(k, result.length);
+      result.push({ ...inc });
+    } else {
+      const prev = result[existingIdx];
+      const prevRankOrder = XIANXIA_SKILL_RANK_ORDER[prev.rank] || 1;
+      const incRankOrder = XIANXIA_SKILL_RANK_ORDER[inc.rank] || 1;
+      let nextRank = inc.rank;
+      let nextProgress = inc.progress;
+      if (incRankOrder < prevRankOrder) {
+        nextRank = prev.rank;
+        nextProgress = prev.progress;
+      } else if (incRankOrder === prevRankOrder && lockProgressRegression) {
+        nextProgress = Math.max(prev.progress, inc.progress);
+      }
+      result[existingIdx] = {
+        ...prev,
+        ...inc,
+        name: inc.name.length >= prev.name.length ? inc.name : prev.name,
+        rank: nextRank,
+        progress: Math.max(0, Math.min(100, Math.round(nextProgress))),
+        note: inc.note || prev.note,
+      };
+    }
+  }
+
+  return result.slice(0, 24);
+}
+
 /**
  * Anti-inflation stat compression: clamps base stats & survival ceilings strictly
  * to the active cultivation realm / sub-stage so late-game stats NEVER balloon.
@@ -455,13 +616,136 @@ export function createDefaultXianxiaVrmmoMeta(
   return clampXianxiaVrmmoStatsByRealm(rawMeta);
 }
 
+export interface XianxiaSanitizeOptions {
+  /** Keep omitted Tứ Căn Cơ fields empty instead of stamping starter defaults (used when parsing raw partial JSON before merging). */
+  preserveOmittedTraits?: boolean;
+  /** Explicitly allow updating Tứ Căn Cơ (only on Turn 1 initial setup, manual MVU edit, or explicit OOC command). */
+  allowTraitOverride?: boolean;
+  /** Current turn user prompt text (to verify explicit OOC commands). */
+  userText?: string;
+}
+
+const DEFAULT_TRAIT_BASES: Record<
+  'spiritRoot' | 'daoEmbryo' | 'physique' | 'rootBone',
+  string
+> = {
+  spiritRoot: 'tam linh can',
+  daoEmbryo: 'pham thai ngo dao',
+  physique: 'pham than kien co',
+  rootBone: 'trung chinh kinh mach',
+};
+
+export function isDefaultXianxiaTraitPlaceholder(
+  field: 'spiritRoot' | 'daoEmbryo' | 'physique' | 'rootBone',
+  value?: string,
+): boolean {
+  const clean = String(value || '').trim();
+  if (!clean) return true;
+  const folded = foldXianxiaVietnamese(clean);
+  const baseFolded = DEFAULT_TRAIT_BASES[field];
+  if (folded === baseFolded) return true;
+  const fullDefault = foldXianxiaVietnamese(
+    field === 'spiritRoot'
+      ? XIANXIA_VRMMO_SPIRIT_ROOTS[0]
+      : field === 'daoEmbryo'
+        ? XIANXIA_VRMMO_DAO_EMBRYOS[0]
+        : field === 'physique'
+          ? XIANXIA_VRMMO_PHYSIQUES[0]
+          : XIANXIA_VRMMO_ROOT_BONES[0],
+  );
+  if (folded === fullDefault) return true;
+  const shortPart = foldXianxiaVietnamese(clean.split('(')[0]);
+  return shortPart === baseFolded && !clean.includes('(');
+}
+
+export function hasXianxiaOocTraitOverride(userText?: string): boolean {
+  const text = String(userText || '').trim();
+  if (!text) return false;
+  const hasOocMarker =
+    /(?:^|\n|\s)(?:\[?\s*OOC\b|\(\s*OOC\b|\/\s*ooc\b|\[\s*Hệ\s*thống\s*OOC|\(\s*Ngoài\s*lề)/i.test(
+      text,
+    );
+  if (!hasOocMarker) return false;
+  return /(?:tứ\s*(?:đại\s*)?căn\s*cơ|linh\s*căn|đạo\s*thai|thể\s*chất|căn\s*cốt|khôi\s*phục|cập\s*nhật|đổi\s*lại|chỉnh\s*lại|sửa\s*lại)/i.test(
+    text,
+  );
+}
+
+function resolveLockedXianxiaTrait(params: {
+  field: 'spiritRoot' | 'daoEmbryo' | 'physique' | 'rootBone';
+  incomingRaw: unknown;
+  baseValue?: string;
+  hasFallback: boolean;
+  canOverride: boolean;
+  preserveOmittedTraits?: boolean;
+  userText?: string;
+}): string {
+  const {
+    field,
+    incomingRaw,
+    baseValue,
+    hasFallback,
+    canOverride,
+    preserveOmittedTraits,
+    userText,
+  } = params;
+  const incStr = typeof incomingRaw === 'string' ? incomingRaw.trim() : '';
+  const baseStr = String(baseValue || '').trim();
+
+  if (!hasFallback) {
+    if (incStr) return incStr;
+    return preserveOmittedTraits ? '' : baseStr;
+  }
+
+  // Turn 2+ immutable lock: once baseStr is established, never let AI JSON/HUD/offline sync overwrite it
+  if (baseStr && !canOverride) {
+    return baseStr;
+  }
+
+  if (!incStr) {
+    return baseStr;
+  }
+
+  // Even under OOC/manual override, prevent accidental regression to bare default placeholder unless explicitly requested
+  if (baseStr && isDefaultXianxiaTraitPlaceholder(field, incStr)) {
+    const foldedUser = foldXianxiaVietnamese(userText);
+    const explicitlyRequestedDefault =
+      foldedUser.includes(DEFAULT_TRAIT_BASES[field]) ||
+      Boolean(params.canOverride && !userText);
+    if (!explicitlyRequestedDefault) {
+      return baseStr;
+    }
+  }
+
+  // Avoid truncating detailed "(mô tả...)" from baseStr when incoming only repeated the same short prefix
+  if (
+    baseStr &&
+    baseStr.includes('(') &&
+    !incStr.includes('(') &&
+    foldXianxiaVietnamese(baseStr.split('(')[0]) === foldXianxiaVietnamese(incStr)
+  ) {
+    return baseStr;
+  }
+
+  return incStr;
+}
+
 export function sanitizeXianxiaVrmmoMeta(
   raw: Partial<MvuEidolonVrmmoMeta> | Record<string, unknown> | null | undefined,
   fallback?: MvuEidolonVrmmoMeta | null,
+  options?: XianxiaSanitizeOptions,
 ): MvuEidolonVrmmoMeta {
   const base = fallback || createDefaultXianxiaVrmmoMeta();
   if (!raw || typeof raw !== 'object') return clampXianxiaVrmmoStatsByRealm(base);
   const rec = raw as Record<string, unknown>;
+  const hasFallback = Boolean(fallback);
+  const incomingManualAt = Number(rec.traitsManualEditAt || 0);
+  const baseManualAt = Number(base.traitsManualEditAt || 0);
+  const canOverrideTraits = Boolean(
+    options?.allowTraitOverride ||
+      hasXianxiaOocTraitOverride(options?.userText) ||
+      (incomingManualAt > 0 && incomingManualAt >= baseManualAt && incomingManualAt !== baseManualAt),
+  );
 
   const str = (key: string, fb: string): string => {
     const v = rec[key];
@@ -473,15 +757,33 @@ export function sanitizeXianxiaVrmmoMeta(
   };
 
   const spiritStones = str('spiritStones', str('gold', base.spiritStones || base.gold));
-  const sectStatus = str('sectStatus', str('guildName', base.sectStatus || base.guildName));
-  const cultivationRealm = str(
+  let sectStatus = str('sectStatus', str('guildName', base.sectStatus || base.guildName));
+  let cultivationRealm = str(
     'cultivationRealm',
     str('currentClass', base.cultivationRealm || base.currentClass),
   );
-  const cultivationSubStage = str(
-    'cultivationSubStage',
-    base.cultivationSubStage || 'Tầng 1',
-  );
+  const rawSubStage =
+    typeof rec.cultivationSubStage === 'string' && rec.cultivationSubStage.trim()
+      ? rec.cultivationSubStage.trim()
+      : '';
+  let cultivationSubStage =
+    rawSubStage ||
+    extractSubStageFromRealmLabel(
+      cultivationRealm,
+      base.cultivationSubStage || 'Tầng 1',
+    );
+  // If major realm changed cleanly without an explicit sub-stage field, avoid stale "Tầng 1" from Luyện Khí
+  if (!rawSubStage && !cultivationRealm.includes('·')) {
+    const baseMajor = Math.floor(
+      computeXianxiaGranularRealmScore(base.cultivationRealm, base.cultivationSubStage) / 100,
+    );
+    const incMajor = Math.floor(
+      computeXianxiaGranularRealmScore(cultivationRealm, '') / 100,
+    );
+    if (incMajor >= 2 && incMajor !== baseMajor) {
+      cultivationSubStage = extractSubStageFromRealmLabel(cultivationRealm, 'Sơ kỳ');
+    }
+  }
 
   const rawBaseStats =
     rec.baseStats && typeof rec.baseStats === 'object'
@@ -603,6 +905,81 @@ export function sanitizeXianxiaVrmmoMeta(
     : base.partyAndRelationships;
   const partyAndRelationships = deduplicateEidolonPartyRelations(rawParty);
 
+  const nextIsLoggedIn =
+    typeof rec.isLoggedIn === 'boolean' ? rec.isLoggedIn : base.isLoggedIn;
+  const parsedDeathNote = str(
+    'deathPenaltyNote',
+    base.deathPenaltyNote || 'Không có tổn thương tử vong',
+  );
+  const parsedSeclusionNote = str(
+    'offlineSeclusionNote',
+    base.offlineSeclusionNote || 'Đang trực tuyến (tự động Bế Quan khi ngắt kết nối)',
+  );
+  const parsedRecentLog = str('recentLog', base.recentLog || '');
+  const isOfflineToOnlineOrSeclusion =
+    (!base.isLoggedIn && nextIsLoggedIn) ||
+    /bế\s*quan|offline|đồng\s*bộ/i.test(`${parsedSeclusionNote} ${parsedRecentLog}`);
+  const hasExplicitDeathOrFoundationDamage =
+    (parsedDeathNote !== (base.deathPenaltyNote || 'Không có tổn thương tử vong') &&
+      !/không\s*có/i.test(parsedDeathNote)) ||
+    /tổn\s*thương|suy\s*tổn|rớt\s*cảnh|phế\s*tu\s*vi/i.test(
+      str('foundationStatus', base.foundationStatus || ''),
+    );
+
+  // Strict one-way monotonic protection for Cultivation Realm & Sect Rank when fallback exists
+  let parsedRealmProgress = Math.max(
+    0,
+    Math.min(100, Math.round(num(rec.realmProgress ?? rec.exp, base.realmProgress ?? 5))),
+  );
+  if (fallback) {
+    const prevRealmScore = computeXianxiaGranularRealmScore(
+      base.cultivationRealm || base.currentClass,
+      base.cultivationSubStage,
+    );
+    const incRealmScore = computeXianxiaGranularRealmScore(
+      cultivationRealm,
+      cultivationSubStage,
+    );
+    if (prevRealmScore > 0 && (incRealmScore <= 0 || incRealmScore < prevRealmScore)) {
+      cultivationRealm = base.cultivationRealm || base.currentClass;
+      cultivationSubStage = base.cultivationSubStage || 'Tầng 1';
+      parsedRealmProgress = Math.max(base.realmProgress ?? 0, parsedRealmProgress);
+    } else if (
+      incRealmScore === prevRealmScore &&
+      !hasExplicitDeathOrFoundationDamage &&
+      (isOfflineToOnlineOrSeclusion ||
+        (parsedRealmProgress === 0 && (base.realmProgress ?? 0) > 0))
+    ) {
+      parsedRealmProgress = Math.max(base.realmProgress ?? 0, parsedRealmProgress);
+    }
+
+    const prevSectScore = computeXianxiaSectRankScore(
+      base.sectStatus || base.guildName,
+    );
+    const incSectScore = computeXianxiaSectRankScore(sectStatus);
+    if (prevSectScore > 0 && (incSectScore < 0 || incSectScore < prevSectScore)) {
+      sectStatus = base.sectStatus || base.guildName;
+    } else if (
+      incSectScore === prevSectScore &&
+      prevSectScore >= 0 &&
+      (base.sectStatus || '').length > sectStatus.length + 6 &&
+      !/·|\(/.test(sectStatus)
+    ) {
+      // Keep richer sect label (e.g., "Đệ tử Nội Môn · Thanh Vân Tông" over bare "Nội Môn")
+      sectStatus = base.sectStatus || sectStatus;
+    }
+  }
+
+  const finalSkills = fallback
+    ? mergeXianxiaSkillsMonotonic(
+        base.skills,
+        skills,
+        !hasExplicitDeathOrFoundationDamage,
+      )
+    : skills.length > 0
+      ? skills
+      : base.skills;
+
   const merged: MvuEidolonVrmmoMeta = {
     ...base,
     modeVariant: 'xianxia_vrmmo',
@@ -617,8 +994,7 @@ export function sanitizeXianxiaVrmmoMeta(
       ? rec.realAssets.map((a) => String(a || '').trim()).filter(Boolean).slice(0, 16)
       : base.realAssets,
     accountLockoutUntil: str('accountLockoutUntil', base.accountLockoutUntil),
-    isLoggedIn:
-      typeof rec.isLoggedIn === 'boolean' ? rec.isLoggedIn : base.isLoggedIn,
+    isLoggedIn: nextIsLoggedIn,
     ign: str('ign', base.ign),
     inGameGender: str('inGameGender', base.inGameGender),
     inGameAppearance: str('inGameAppearance', base.inGameAppearance),
@@ -635,14 +1011,46 @@ export function sanitizeXianxiaVrmmoMeta(
     cultivationRealm,
     cultivationSubStage,
     currentClass: cultivationRealm,
-    realmProgress: Math.max(
-      0,
-      Math.min(100, Math.round(num(rec.realmProgress ?? rec.exp, base.realmProgress ?? 5))),
-    ),
-    spiritRoot: str('spiritRoot', base.spiritRoot || XIANXIA_VRMMO_SPIRIT_ROOTS[0]),
-    daoEmbryo: str('daoEmbryo', base.daoEmbryo || XIANXIA_VRMMO_DAO_EMBRYOS[0]),
-    physique: str('physique', base.physique || XIANXIA_VRMMO_PHYSIQUES[0]),
-    rootBone: str('rootBone', base.rootBone || XIANXIA_VRMMO_ROOT_BONES[0]),
+    realmProgress: parsedRealmProgress,
+    spiritRoot: resolveLockedXianxiaTrait({
+      field: 'spiritRoot',
+      incomingRaw: rec.spiritRoot,
+      baseValue: base.spiritRoot,
+      hasFallback,
+      canOverride: canOverrideTraits,
+      preserveOmittedTraits: options?.preserveOmittedTraits,
+      userText: options?.userText,
+    }),
+    daoEmbryo: resolveLockedXianxiaTrait({
+      field: 'daoEmbryo',
+      incomingRaw: rec.daoEmbryo,
+      baseValue: base.daoEmbryo,
+      hasFallback,
+      canOverride: canOverrideTraits,
+      preserveOmittedTraits: options?.preserveOmittedTraits,
+      userText: options?.userText,
+    }),
+    physique: resolveLockedXianxiaTrait({
+      field: 'physique',
+      incomingRaw: rec.physique,
+      baseValue: base.physique,
+      hasFallback,
+      canOverride: canOverrideTraits,
+      preserveOmittedTraits: options?.preserveOmittedTraits,
+      userText: options?.userText,
+    }),
+    rootBone: resolveLockedXianxiaTrait({
+      field: 'rootBone',
+      incomingRaw: rec.rootBone,
+      baseValue: base.rootBone,
+      hasFallback,
+      canOverride: canOverrideTraits,
+      preserveOmittedTraits: options?.preserveOmittedTraits,
+      userText: options?.userText,
+    }),
+    ...(Math.max(baseManualAt, incomingManualAt) > 0
+      ? { traitsManualEditAt: Math.max(baseManualAt, incomingManualAt) }
+      : {}),
     foundationStatus: str(
       'foundationStatus',
       base.foundationStatus || 'Căn cơ nguyên vẹn (Ổn định)',
@@ -651,11 +1059,8 @@ export function sanitizeXianxiaVrmmoMeta(
     auctionCountdown: str('auctionCountdown', base.auctionCountdown || 'Đấu Giá Hội cuối tháng'),
     resourceCycleNote: str('resourceCycleNote', base.resourceCycleNote || ''),
     activeEncounter: str('activeEncounter', base.activeEncounter || 'Chưa kích hoạt kỳ ngộ'),
-    deathPenaltyNote: str('deathPenaltyNote', base.deathPenaltyNote || 'Không có tổn thương tử vong'),
-    offlineSeclusionNote: str(
-      'offlineSeclusionNote',
-      base.offlineSeclusionNote || 'Đang trực tuyến (tự động Bế Quan khi ngắt kết nối)',
-    ),
+    deathPenaltyNote: parsedDeathNote,
+    offlineSeclusionNote: parsedSeclusionNote,
     seclusionLocationNote: str(
       'seclusionLocationNote',
       base.seclusionLocationNote || `${str('starterVillage', base.starterVillage)}`,
@@ -687,12 +1092,12 @@ export function sanitizeXianxiaVrmmoMeta(
       hunger: num(rawSurvival.hunger, base.survival.hunger),
       fatigue: num(rawSurvival.fatigue, base.survival.fatigue),
     },
-    skills: skills.length > 0 ? skills : base.skills,
+    skills: finalSkills.length > 0 ? finalSkills : base.skills,
     equipment,
     inventory,
     quests,
     partyAndRelationships,
-    recentLog: str('recentLog', base.recentLog || ''),
+    recentLog: parsedRecentLog,
   };
 
   return clampXianxiaVrmmoStatsByRealm(merged);
@@ -701,10 +1106,14 @@ export function sanitizeXianxiaVrmmoMeta(
 export function mergeMvuXianxiaVrmmoMeta(
   prev?: MvuEidolonVrmmoMeta | null,
   incoming?: Partial<MvuEidolonVrmmoMeta> | null,
+  options?: Pick<XianxiaSanitizeOptions, 'allowTraitOverride' | 'userText'>,
 ): MvuEidolonVrmmoMeta {
+  if (!prev) {
+    return sanitizeXianxiaVrmmoMeta(incoming);
+  }
   const base = sanitizeXianxiaVrmmoMeta(prev);
   if (!incoming) return base;
-  const mergedIncoming = sanitizeXianxiaVrmmoMeta(incoming, base);
+  const mergedIncoming = sanitizeXianxiaVrmmoMeta(incoming, base, options);
   // Preserve prior met NPCs/companions so nobody is silently dropped when off-screen
   const combinedParty = deduplicateEidolonPartyRelations([
     ...(base.partyAndRelationships || []),
@@ -719,11 +1128,15 @@ export function mergeMvuXianxiaVrmmoMeta(
 export function extractXianxiaVrmmoHudFromText(
   rawText: string,
   fallback?: MvuEidolonVrmmoMeta | null,
+  options?: Pick<XianxiaSanitizeOptions, 'allowTraitOverride' | 'userText'>,
 ): MvuEidolonVrmmoMeta | null {
-  if (!rawText || !/THÁI SƠ LINH GIỚI|TU TIÊN VRMMO HUD/i.test(rawText)) {
+  if (!rawText || !/THÁI\s*SƠ\s*LINH\s*GIỚI|TU\s*TIÊN\s*VRMMO\s*HUD/i.test(rawText)) {
     return null;
   }
-  const base = sanitizeXianxiaVrmmoMeta(fallback);
+  const hasFallback = Boolean(fallback);
+  const base = fallback
+    ? sanitizeXianxiaVrmmoMeta(fallback)
+    : sanitizeXianxiaVrmmoMeta({}, undefined, { preserveOmittedTraits: true });
   const next: MvuEidolonVrmmoMeta = {
     ...base,
     baseStats: { ...base.baseStats },
@@ -752,6 +1165,10 @@ export function extractXianxiaVrmmoHudFromText(
   const realmMatch = /Cảnh giới:\s*([^|\n(]+)(?:\((\d{1,3})%\))?/i.exec(rawText);
   if (realmMatch) {
     next.cultivationRealm = realmMatch[1].trim();
+    next.cultivationSubStage = extractSubStageFromRealmLabel(
+      next.cultivationRealm,
+      base.cultivationSubStage || 'Tầng 1',
+    );
     next.currentClass = next.cultivationRealm;
     if (realmMatch[2]) next.realmProgress = Number(realmMatch[2]);
   }
@@ -823,29 +1240,117 @@ export function extractXianxiaVrmmoHudFromText(
   const seclusionLocMatch = /Nơi\s*bế\s*quan:\s*([^|\n]+)/i.exec(rawText);
   if (seclusionLocMatch) next.seclusionLocationNote = seclusionLocMatch[1].trim();
 
-  // Parse qualitative 4 cultivation traits line without clobbering numeric STR ("Căn cốt 10")
-  const traitsLineMatch = /Tứ\s*Căn\s*Cơ\s*[:：]\s*([^\n]+)/i.exec(rawText);
-  const traitsScope = traitsLineMatch ? traitsLineMatch[1] : rawText;
-  const spiritRootMatch = /Linh\s*căn\s*[:：]\s*([^|·\n]+(?:\([^)]*\))?)/i.exec(traitsScope);
-  if (spiritRootMatch && !/^\d+$/.test(spiritRootMatch[1].trim())) {
-    next.spiritRoot = spiritRootMatch[1].trim();
-  }
-  const daoEmbryoMatch = /Đạo\s*thai\s*[:：]\s*([^|·\n]+(?:\([^)]*\))?)/i.exec(traitsScope);
-  if (daoEmbryoMatch && !/^\d+$/.test(daoEmbryoMatch[1].trim())) {
-    next.daoEmbryo = daoEmbryoMatch[1].trim();
-  }
-  const physiqueMatch = /Thể\s*chất\s*[:：]\s*([^|·\n]+(?:\([^)]*\))?)/i.exec(traitsScope);
-  if (physiqueMatch && !/^\d+$/.test(physiqueMatch[1].trim())) {
-    next.physique = physiqueMatch[1].trim();
-  }
-  if (traitsLineMatch) {
-    const rootBoneMatch = /Căn\s*cốt\s*[:：]\s*([^|·\n]+(?:\([^)]*\))?)/i.exec(traitsLineMatch[1]);
-    if (rootBoneMatch && !/^\d+$/.test(rootBoneMatch[1].trim())) {
-      next.rootBone = rootBoneMatch[1].trim();
+  // Only allow HUD text to update Tứ Căn Cơ when no locked fallback exists OR user explicitly overrode via OOC/manual edit
+  const canParseTraitsFromHud =
+    !hasFallback ||
+    Boolean(options?.allowTraitOverride || hasXianxiaOocTraitOverride(options?.userText));
+  if (canParseTraitsFromHud) {
+    const traitsLineMatch = /Tứ\s*Căn\s*Cơ\s*[:：]\s*([^\n]+)/i.exec(rawText);
+    const traitsScope = traitsLineMatch ? traitsLineMatch[1] : rawText;
+    const spiritRootMatch = /Linh\s*căn\s*[:：]\s*([^|·\n]+(?:\([^)]*\))?)/i.exec(traitsScope);
+    if (spiritRootMatch && !/^\d+$/.test(spiritRootMatch[1].trim())) {
+      const parsedRoot = spiritRootMatch[1].trim();
+      if (!base.spiritRoot || !isDefaultXianxiaTraitPlaceholder('spiritRoot', parsedRoot)) {
+        next.spiritRoot = parsedRoot;
+      }
+    }
+    const daoEmbryoMatch = /Đạo\s*thai\s*[:：]\s*([^|·\n]+(?:\([^)]*\))?)/i.exec(traitsScope);
+    if (daoEmbryoMatch && !/^\d+$/.test(daoEmbryoMatch[1].trim())) {
+      const parsedDao = daoEmbryoMatch[1].trim();
+      if (!base.daoEmbryo || !isDefaultXianxiaTraitPlaceholder('daoEmbryo', parsedDao)) {
+        next.daoEmbryo = parsedDao;
+      }
+    }
+    const physiqueMatch = /Thể\s*chất\s*[:：]\s*([^|·\n]+(?:\([^)]*\))?)/i.exec(traitsScope);
+    if (physiqueMatch && !/^\d+$/.test(physiqueMatch[1].trim())) {
+      const parsedPhys = physiqueMatch[1].trim();
+      if (!base.physique || !isDefaultXianxiaTraitPlaceholder('physique', parsedPhys)) {
+        next.physique = parsedPhys;
+      }
+    }
+    if (traitsLineMatch) {
+      const rootBoneMatch = /Căn\s*cốt\s*[:：]\s*([^|·\n]+(?:\([^)]*\))?)/i.exec(traitsLineMatch[1]);
+      if (rootBoneMatch && !/^\d+$/.test(rootBoneMatch[1].trim())) {
+        const parsedBone = rootBoneMatch[1].trim();
+        if (!base.rootBone || !isDefaultXianxiaTraitPlaceholder('rootBone', parsedBone)) {
+          next.rootBone = parsedBone;
+        }
+      }
     }
   }
 
-  return clampXianxiaVrmmoStatsByRealm(next);
+  // Enforce monotonic one-way protection + immutable Tứ Căn Cơ lock against fallback
+  return hasFallback
+    ? sanitizeXianxiaVrmmoMeta(next, base, options)
+    : clampXianxiaVrmmoStatsByRealm(next);
+}
+
+/**
+ * Patches the visible Thái Sơ Linh Giới HUD text if the AI's raw text regressed
+ * Cảnh giới, Tông môn, or Tứ Căn Cơ below/away from the protected snapshot.
+ */
+export function patchXianxiaVrmmoHudTextWithSanitizedMeta(
+  text: string,
+  meta: MvuEidolonVrmmoMeta,
+): string {
+  if (!text || !/THÁI\s*SƠ\s*LINH\s*GIỚI|TU\s*TIÊN\s*VRMMO\s*HUD/i.test(text)) {
+    return text;
+  }
+  const targetRealmScore = computeXianxiaGranularRealmScore(
+    meta.cultivationRealm,
+    meta.cultivationSubStage,
+  );
+  const targetSectScore = computeXianxiaSectRankScore(
+    meta.sectStatus || meta.guildName,
+  );
+  const pct = Math.max(0, Math.min(100, Math.round(meta.realmProgress ?? 0)));
+
+  let patched = text.replace(
+    /(Cảnh\s*giới:\s*)([^|\n(]+?)(?:\s*\((\d{1,3})%\))?(\s*(?:\||$))/gim,
+    (full, prefix: string, rawRealm: string, rawPct: string | undefined, suffix: string) => {
+      const textRealmScore = computeXianxiaGranularRealmScore(rawRealm);
+      const parsedPct = rawPct ? Number(rawPct) : -1;
+      const shouldReplace =
+        (targetRealmScore > 0 && (textRealmScore <= 0 || textRealmScore < targetRealmScore)) ||
+        (textRealmScore === targetRealmScore && parsedPct >= 0 && parsedPct < pct);
+      if (!shouldReplace) return full;
+      return `${prefix}${meta.cultivationRealm} (${pct}%)${suffix}`;
+    },
+  );
+
+  patched = patched.replace(
+    /(Tông\s*môn:\s*)([^|\n]+?)(\s*(?:\||$))/gim,
+    (full, prefix: string, rawSect: string, suffix: string) => {
+      const textSectScore = computeXianxiaSectRankScore(rawSect);
+      if (targetSectScore > 0 && (textSectScore < 0 || textSectScore < targetSectScore)) {
+        return `${prefix}${meta.sectStatus || meta.guildName}${suffix}`;
+      }
+      return full;
+    },
+  );
+
+  // Restore locked Tứ Căn Cơ in visible HUD if AI drifted or fell back to starter defaults
+  const shortRoot = (meta.spiritRoot || '').split('(')[0].trim();
+  const shortDao = (meta.daoEmbryo || '').split('(')[0].trim();
+  const shortPhys = (meta.physique || '').split('(')[0].trim();
+  const shortBone = (meta.rootBone || '').split('(')[0].trim();
+  if (shortRoot && shortDao && shortPhys && shortBone) {
+    patched = patched.replace(
+      /^((?:💠\s*)?Tứ\s*Căn\s*Cơ\s*[:：]\s*)([^\n]+)$/gim,
+      (full, prefix: string, body: string) => {
+        const expectedBody = `Linh căn: ${shortRoot} · Đạo thai: ${shortDao} · Thể chất: ${shortPhys} · Căn cốt: ${shortBone}`;
+        const curFolded = foldXianxiaVietnamese(body);
+        const matchesLocked =
+          curFolded.includes(foldXianxiaVietnamese(shortRoot)) &&
+          curFolded.includes(foldXianxiaVietnamese(shortDao)) &&
+          curFolded.includes(foldXianxiaVietnamese(shortPhys)) &&
+          curFolded.includes(foldXianxiaVietnamese(shortBone));
+        return matchesLocked ? full : `${prefix}${expectedBody}`;
+      },
+    );
+  }
+
+  return patched;
 }
 
 export function syncXianxiaVrmmoSnapshotFromMeta(
@@ -873,14 +1378,14 @@ export function syncXianxiaVrmmoSnapshotFromMeta(
         name: clamped.ign || mcName || 'Tán Tu',
         realm: realmLabel,
         title: clamped.notorietyStatus || 'Vô Danh Tán Tu',
-        aptitude: aptitudeSummary || clamped.spiritRoot || 'Tam Linh Căn',
+        aptitude: aptitudeSummary || clamped.spiritRoot || existing?.destiny?.aptitude || 'Chưa xác định',
         fortune: `Cơ duyên ${clamped.hiddenStats.Luck}`,
         location: `${clamped.region} · ${clamped.subLocation}`,
       }),
       name: clamped.ign || mcName || 'Tán Tu',
       realm: `${realmLabel} (${clamped.realmProgress ?? 0}%)`,
       title: clamped.notorietyStatus || 'Vô Danh Tán Tu',
-      aptitude: aptitudeSummary || clamped.spiritRoot || 'Tam Linh Căn',
+      aptitude: aptitudeSummary || clamped.spiritRoot || existing?.destiny?.aptitude || 'Chưa xác định',
       faction: clamped.sectStatus || 'Tán Tu Tự Do (Chưa gia nhập Tông Môn)',
       bodyStatus: clamped.foundationStatus || 'Căn cơ ổn định',
       location: `${clamped.region} · ${clamped.subLocation}`,
@@ -920,12 +1425,12 @@ export function buildXianxiaVrmmoImmutableSaveLockPromptBlock(
   return [
     '[KHÓA BẤT BIẾN — THÁI SƠ LINH GIỚI · TU TIÊN VRMMO (CHỐNG LẠM PHÁT & NHẬP VAI 100%)]',
     `- Đạo hiệu: ${m.ign} | Cảnh giới: ${m.cultivationRealm} (Tiến độ ${m.realmProgress ?? 0}%) | Trạng thái căn cơ: ${m.foundationStatus || 'Ổn định'}.`,
-    `- Tứ Đại Căn Cơ (KHÔNG làm phình chỉ số vượt trần cảnh giới): Linh căn [${m.spiritRoot || XIANXIA_VRMMO_SPIRIT_ROOTS[0]}] · Đạo thai [${m.daoEmbryo || XIANXIA_VRMMO_DAO_EMBRYOS[0]}] · Thể chất [${m.physique || XIANXIA_VRMMO_PHYSIQUES[0]}] · Căn cốt [${m.rootBone || XIANXIA_VRMMO_ROOT_BONES[0]}].`,
+    `- Tứ Đại Căn Cơ (KHÓA BẤT BIẾN TỪ TRANG 1 — CẤM TỰ Ý ĐỔI HAY FALLBACK VỀ \`Tam Linh Căn · Phàm Thai Ngộ Đạo · Phàm Thân Kiên Cố\`; CHỈ ĐỔI KHI NGƯỜI CHƠI CHỈNH TAY TRONG MVU HOẶC RA LỆNH OOC, VÀ KHÔNG LÀM PHÌNH CHỈ SỐ VƯỢT TRẦN): Linh căn [${m.spiritRoot || XIANXIA_VRMMO_SPIRIT_ROOTS[0]}] · Đạo thai [${m.daoEmbryo || XIANXIA_VRMMO_DAO_EMBRYOS[0]}] · Thể chất [${m.physique || XIANXIA_VRMMO_PHYSIQUES[0]}] · Căn cốt [${m.rootBone || XIANXIA_VRMMO_ROOT_BONES[0]}].`,
     `- Tông môn: ${m.sectStatus || 'Tán Tu Tự Do (Chưa gia nhập Tông Môn)'} | Linh thạch: ${m.spiritStones || m.gold}.`,
     `- Chỉ số ĐÃ NÉN THEO CẢNH GIỚI (Trần cảnh giới hiện tại = ${tier.statCap}, TUYỆT ĐỐI CẤM lạm phát vượt trần): Căn cốt ${m.baseStats.STR} · Thân pháp ${m.baseStats.AGI} · Thể phách ${m.baseStats.VIT} · Thần thức ${m.baseStats.INT} · Ngộ tính ${m.baseStats.WIS} | Ẩn: Danh vọng ${m.hiddenStats.Fame} · Nghệ ${m.hiddenStats.Art} · Cơ duyên ${m.hiddenStats.Luck} · Uy vọng ${m.hiddenStats.Leadership}.`,
     `- Sinh tồn & Đạo tâm: Khí huyết ${m.survival.hp}/${m.survival.hpMax} · Linh lực ${m.survival.mp}/${m.survival.mpMax} · Thể lực ${m.survival.stamina}% · Đạo tâm ${m.daoHeart ?? 75}/100.`,
     `- Địa vực hiện tại: ${m.region} · ${m.subLocation} | Quy mô đại lục: Ngũ Đại Vực (Đông Hoang, Trung Châu, Tây Mạc, Nam Cương, Bắc Nguyên) & Vô Tận Hải Vực với hàng trăm ngàn vùng địa lý lớn nhỏ, hàng trăm thành trì, hàng trăm phường thị lớn nhỏ, hàng chục tiên thành, hàng trăm tông môn & hàng chục đạo thống | Chu kỳ tài nguyên: ${m.resourceCycleNote || 'Hồi phục theo linh mạch tự nhiên'}.`,
-    `- Nhịp thời gian tu tiên (1 ngày = 1 năm) & Bế Quan Offline: **1 ngày đời thực = 1 năm (365 ngày) trong Thái Sơ Linh Giới** (~1 giờ thực ≈ 15 ngày Linh Giới). Khi MC thoát khỏi Linh Giới về Đời Thực (offline, không phải đang khóa 24h tử vong), hóa thân **tự động tiến vào trạng thái Bế Quan tu luyện** tại động phủ/vị trí hiện tại (hoặc nơi ẩn nấp an toàn gần nhất nếu đang ở hoang dã). Khi online trở lại, hệ thống tự đối chiếu thời gian offline đã trôi qua (quy đổi 1 ngày thực = 1 năm Linh Giới) để cộng dồn Tu Vi / Linh Lực / Độ Thuần Thục Công Pháp tỷ lệ thuận theo: (a) tổng thời gian offline, (b) nồng độ linh khí nơi bế quan (Động phủ Tông Môn/Linh mạch/Tụ Linh Trận cao hơn hẳn quán trọ/hoang dã), (c) phẩm cấp công pháp & tư chất/Linh Căn, (d) đan dược hỗ trợ nếu có (trừ đúng số lượng), đồng thời hiển thị thông báo Thiên Đạo ngắn gọn về thời gian bế quan, linh khí nơi tu luyện và lượng tu vi tăng thêm. Tử vong vẫn giữ cứng **khóa thần thức 24 giờ đời thực** (= 1 năm Linh Giới) và **hao tổn thọ nguyên**.`,
+    `- Nhịp thời gian tu tiên (1 ngày = 1 năm) & Bế Quan Offline (CHỈ CỘNG DỒN 1 CHIỀU): **1 ngày đời thực = 1 năm (365 ngày) trong Thái Sơ Linh Giới** (~1 giờ thực ≈ 15 ngày Linh Giới). Khi MC thoát khỏi Linh Giới về Đời Thực (offline, không phải đang khóa 24h tử vong), hóa thân **tự động tiến vào trạng thái Bế Quan tu luyện** tại động phủ/vị trí hiện tại (hoặc nơi ẩn nấp an toàn gần nhất nếu đang ở hoang dã). Khi online trở lại, **CHỈ ĐƯỢC CỘNG DỒN (\`tuViHienTai + tuViBeQuan\`) lên nền Cảnh giới (${m.cultivationRealm} · ${m.realmProgress ?? 0}%), Thân phận Tông Môn (${m.sectStatus || m.guildName}) và Độ Thuần Thục Công Pháp hiện có** — CẤM TÍNH LẠI TỪ VẠCH 0 theo giờ offline để gán đè gây rớt cảnh giới hay rớt bậc tông môn (Cảnh giới & Thân phận Tông Môn khóa một chiều: chỉ giữ nguyên hoặc thăng tiến). Lượng cộng thêm tỷ lệ thuận theo: (a) tổng thời gian offline quy đổi, (b) nồng độ linh khí nơi bế quan, (c) phẩm cấp công pháp & Linh Căn, (d) đan dược hỗ trợ nếu có (trừ đúng số lượng), kèm thông báo Thiên Đạo ngắn gọn về thời gian bế quan, linh khí nơi tu luyện và lượng tu vi cộng thêm. Tử vong giữ cứng **khóa thần thức 24 giờ đời thực** (= 1 năm Linh Giới) và **hao tổn thọ nguyên**.`,
     `- Trạng thái Bế Quan hiện hành: ${m.offlineSeclusionNote || 'Trực tuyến'} | Nơi bế quan/trú ẩn: ${m.seclusionLocationNote || m.subLocation}.`,
     `- Đấu Giá Hội định kỳ: ${m.auctionCountdown || 'Mở định kỳ cuối tháng tại Phường Thị'} | Kỳ ngộ: ${m.activeEncounter || 'Chưa kích hoạt'}.`,
     `- Nhân vật đã gặp / Đồng hành hiện có: ${partyList}.`,
@@ -1018,7 +1523,7 @@ export function buildXianxiaVrmmoMvuDirective(params: {
     '6. TỶ LỆ THỜI GIAN 1 NGÀY THỰC = 1 NĂM (365 NGÀY) LINH GIỚI, TỬ VONG NẶNG · HAO TỔN THỌ NGUYÊN & TU SĨ ĐA VỰC LÃO LUYỆN 100% NHẬP VAI: Nhịp thời gian chuẩn là **1 ngày ngoài đời thực = 1 năm (365 ngày) trong Thái Sơ Linh Giới** (~1 giờ thực ≈ 15 ngày Linh Giới) — đồng bộ cho bế quan dài ngày, đợt tuyển đệ tử năm đầu, chu kỳ hồi phục tài nguyên tự nhiên và lịch Đấu Giá Hội định kỳ. Chết rơi phần lớn tài nguyên/hành trang, tổn thương căn cơ/sụt tiến độ (nặng hay nhẹ chịu ảnh hưởng của Căn Cốt), **giữ nguyên cơ chế hao tổn thọ nguyên** khi gặp biến cố/đột phá rủi ro/cấm thuật đốt tinh huyết và **khóa thần thức cứng 24 giờ đời thực** (`accountLockoutUntil`, tương đương trọn 1 năm / 365 ngày trôi qua trong Linh Giới). Cả NPC lẫn đồng đạo Trái Đất cùng lứa có thể mang lai lịch từ nhiều khu vực trong Ngũ Đại Vực – Hải Vực; tất cả đều PHẢI có bản năng sinh tồn thực tế, cảnh giác, mưu tính chiến thuật, biết giấu thực lực (cấm kiểu "gà mờ"). TUYỆT ĐỐI KHÔNG để họ, NPC hay lời dẫn nhắc tới "người chơi", "game", "server", "thế giới khác", "EXP", "level", "cày cấp" hay "NPC".',
     '7. LORE SHOWBIZ, ĐỒNG BỘ MỐC MỞ GIỚI, CHÚ THÍCH NGOẶC ĐƠN `(...)` CHO USER, NHẬN DIỆN IN-CHARACTER, GÓC NHÌN THƯỢNG ĐẾ & TIẾNG LÒNG: KHÔNG tự bịa bạn cũ/đồng hành giả vô căn cứ; gặp tự nhiên qua hành trình. Ưu tiên tuyệt đối văn phong Hán Việt chuẩn tu tiên (CẤM tên khuôn mẫu `Kaelen, Dante, Sera, Elara, Lyra...`). Nhân vật/nghệ sĩ Showbiz giữ đúng cá tính, khí chất, vị thế thực tế & quan hệ; khi vào Linh Giới dùng đúng tên Hán Việt theo Bảng Quy Đổi Idol K-Pop luôn kích hoạt (nghệ sĩ ngoài bảng như `Bae Suzy` phiên âm họ 1–2 chữ + tên 1–2 chữ Hán Việt cổ phong tự nhiên, CẤM ghép tên sao giả bịa quan hệ). ĐỒNG BỘ MỐC MỞ GIỚI (CẤM XUYÊN KHÔNG TRƯỚC): TẤT CẢ đồng đạo từ Trái Đất (bao gồm Main, dàn Idol có ngoặc `(Nghệ danh / Tên thật)` và người chơi thường có ngoặc `(KR)`, `(CN)`, `(JP)`, `(VN)`, `(US)`...) đều mới bước chân vào tu tiên kể từ ngày mở giới (Tán Tu, Luyện Khí kỳ sơ/trung kỳ, mới bái nhập tông môn hoặc còn đang lang bạt) nên khi gặp nhau chỉ ngang vai phải lứa (cùng làm tân thủ/đệ tử mới nhập môn, đi làm nhiệm vụ/hái thuốc) — TUYỆT ĐỐI CẤM để bất kỳ nhân vật có ngoặc `(...)` nào làm sư huynh nội môn lâu năm, đệ tử chân truyền thâm niên, trưởng lão hay lên mặt dạy đời Main kiểu người cũ. CHỈ NPC BẢN ĐỊA thuần túy sống ở Thái Sơ Linh Giới từ trước ngày mở giới mới có thâm niên tông môn (VD: `Triệu Thanh Phong`, `Lý Chấp Sự`, `Huyền Chân Tử`) và có thể gọi Main là "tiểu tử mới nhập môn". QUY TẮC NGOẶC ĐƠN `(...)` BẮT BUỘC: mọi phần trong `(...)` sau tên nhân vật CHỈ LÀ CHÚ THÍCH HIỂN THỊ CHO USER ĐỌC, tuyệt đối không phải bảng tên nổi trong game; In-Character cả MC lẫn đồng đạo/NPC đều KHÔNG mặc nhiên biết danh tính thật của nhau, chỉ nhận ra hoặc nghi ngờ khi đã quen từ trước hoặc nghe/đọc tên Hán Việt thấy na ná tên thật/nghệ danh ngoài đời nên tự suy đoán. Lần xuất hiện đầu trong cảnh: Idol/diễn viên/siêu sao ghi `Tên Hán Việt (Nghệ danh / Tên thật)` (VD: `Kim Trân Ni (Jennie)`, `Phác Thái Anh (Rosé)`, `Lạp Lệ Sa (Lisa)`, `Kim Trí Tú (Jisoo)`, `Điền Chính Quốc (Jungkook)`, `Trương Nguyên Anh (Wonyoung)`, `Lưu Trí Mẫn (Karina)`, `Phạm Ngọc Hân (Hanni)`); đồng đạo thường từ Trái Đất ghi `Tên Hán Việt (Mã quốc gia)` (VD: `Hàn Minh Triết (KR)`, `Lâm Tử Hào (CN)`, `Tá Đằng Kiện Nhị (JP)`, `Trần Gia Huy (VN)`, `Mã Khắc Tư (US)`); NPC bản địa thuần túy TUYỆT ĐỐI KHÔNG gắn ngoặc đơn `(...)`. Khi cắt cảnh sang nhân vật khác, viết mạch tự sự dài sâu (~1 trang — CẤM viết sơ sài vài câu thoại), tự suy diễn đúng nhân vật/tên Hán Việt + quy tắc `(...)` hợp bối cảnh, đặt Tiếng lòng đúng nhịp ngay trong chính văn (CẤM gom dồn xuống cuối trang), để Main tự vận hành nối tiếp tiến độ trang trước và tóm tắt ngắn gọn kết quả Main hoàn thành trong khối `[Thế giới song song]` (`<wave_parallel>`) cuối trang. Chỉ thêm nhân vật vào `partyAndRelationships` khi đã gặp trực tiếp và không tự xóa người đã gặp.',
     '8. 6 Ô TRANG BỊ / PHÁP BẢO & TÚI ĐỒ: Giữ đủ 6 ô `mainHand` (Vũ khí/Pháp khí chính), `offHand` (Pháp bảo phụ/Ám khí/Phù), `armor` (Đạo bào/Pháp y), `cloak` (Áo choàng/Hộ thân), `accessory` (Linh sức/Túi trữ vật), `mount` (Phi kiếm/Linh thú tọa kỵ); giữ đúng phẩm chất (`Phàm Phẩm / Hoàng Giai / Huyền Giai / Địa Giai / Thiên Giai`) và toàn bộ dòng chỉ số — ô trống ghi `Trống`.',
-    '9. CƠ CHẾ TỰ ĐỘNG BẾ QUAN KHI OFFLINE → ĐỒNG BỘ TU VI KHI ONLINE: Khi MC ngắt kết nối thần thức về Đời Thực (`isLoggedIn: false`, không tính đang khóa 24h tử vong), hóa thân trong Thái Sơ Linh Giới tự động tiến vào trạng thái Bế Quan tu luyện tại động phủ/phòng tu luyện hiện tại (hoặc tự tìm nơi ẩn nấp an toàn gần nhất nếu đang ở ngoài hoang dã) và cập nhật `offlineSeclusionNote`, `seclusionLocationNote`. Khi MC đăng nhập lại (`isLoggedIn: false → true`), đối chiếu thời gian thực (`realDatetime`) đã trôi qua (quy đổi 1 ngày thực = 1 năm / 365 ngày Linh Giới) để cộng dồn Tu Vi (`realmProgress` · đột phá tiểu cảnh nếu đủ căn cơ; đại cảnh dừng ngưỡng viên mãn chờ MC xung quan), hồi Linh Lực (`mp`) và tăng Độ Thuần Thục Công Pháp (`skills[].progress`) tỷ lệ thuận theo: (a) tổng thời gian offline, (b) nồng độ linh khí nơi bế quan (Động phủ Tông Môn/Linh mạch/Tụ Linh Trận cao hơn hẳn quán trọ hay hoang dã), (c) phẩm cấp công pháp & Linh Căn/tư chất MC, (d) đan dược hỗ trợ nếu có (trừ đúng số lượng trong `inventory`). Ngay đầu lượt vừa online lại, hiển thị thông báo Thiên Đạo ngắn gọn về tổng thời gian đã bế quan, linh khí nơi tu luyện và lượng tu vi/thuần thục tăng thêm để đồng bộ 1-1 với HUD & `<mvu_state>`.',
+    '9. CƠ CHẾ TỰ ĐỘNG BẾ QUAN KHI OFFLINE → ĐỒNG BỘ TU VI KHI ONLINE (CHỈ CỘNG DỒN `+`, KHÓA BẢO VỆ 1 CHIỀU CẢNH GIỚI & TÔNG MÔN): Khi MC ngắt kết nối thần thức về Đời Thực (`isLoggedIn: false`, không tính đang khóa 24h tử vong), hóa thân trong Thái Sơ Linh Giới tự động tiến vào trạng thái Bế Quan tu luyện tại động phủ/phòng tu luyện hiện tại (hoặc tự tìm nơi ẩn nấp an toàn gần nhất nếu đang ở ngoài hoang dã) và cập nhật `offlineSeclusionNote`, `seclusionLocationNote`. Khi MC đăng nhập lại (`isLoggedIn: false → true`), đối chiếu thời gian thực (`realDatetime`) đã trôi qua (quy đổi 1 ngày thực = 1 năm / 365 ngày Linh Giới) và **CHỈ CỘNG DỒN (`tuViHienTai + tuViBeQuan`) vào Cảnh giới, Tiểu cảnh giới, % tiến độ (`realmProgress`), Thân phận Tông Môn (`sectStatus`) và Độ Thuần Thục Công Pháp (`skills[].progress`) hiện có** — TUYỆT ĐỐI CẤM tính điểm từ số giờ offline rồi gán đè từ vạch 0 hay hạ cấp `Trúc Cơ → Luyện Khí` / `Nội Môn → Ngoại Môn` (Cảnh giới & Thân phận Tông Môn bảo vệ 1 chiều: chỉ giữ nguyên hoặc tăng tiến; tiểu cảnh vượt 100% mới đột phá, đại cảnh dừng ngưỡng viên mãn chờ MC xung quan). Đồng thời hồi Linh Lực (`mp`) và tính phần cộng thêm tỷ lệ thuận theo: (a) tổng thời gian offline, (b) nồng độ linh khí nơi bế quan (Động phủ Tông Môn/Linh mạch/Tụ Linh Trận cao hơn hẳn quán trọ hay hoang dã), (c) phẩm cấp công pháp & Linh Căn/tư chất MC, (d) đan dược hỗ trợ nếu có (trừ đúng số lượng trong `inventory`). Ngay đầu lượt vừa online lại, hiển thị thông báo Thiên Đạo ngắn gọn về tổng thời gian đã bế quan, linh khí nơi tu luyện và lượng tu vi/thuần thục cộng thêm trên nền hiện tại để đồng bộ 1-1 với HUD & `<mvu_state>`.',
     ...(pinnedCanonContext?.trim() ? ['', pinnedCanonContext.trim()] : []),
     '',
     '[SYSTEM INSTRUCTION — BẢNG TRẠNG THÁI THÁI SƠ LINH GIỚI HUD CUỐI LƯỢT (14 DÒNG VĂN BẢN THUẦN — CẤM BACKTICK `)]',

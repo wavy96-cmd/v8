@@ -184,6 +184,88 @@ const storyHtmlCache = new Map<string, string>();
 const SYSTEM_NOTICE_LINE_RE =
   /^(?:\*{1,2}|_{1,2})?(?:[\p{Extended_Pictographic}\uFE0F\s]*)?\[\s*(?:Thông\s*Báo(?:\s*Hệ\s*Thống)?|Hệ\s*Thống|SYSTEM|Cảnh\s*Báo|Nguy\s*Hiểm|Nhiệm\s*Vụ|Phần\s*Thưởng|Thành\s*Tựu|Thăng\s*Cấp|Kỹ\s*Năng|Trang\s*Bị|Vật\s*Phẩm|Thu\s*Hoạch|EIDOLON|KAIRO|EA\s*SPORTS|BẢNG\s*TRẠNG\s*THÁI|CHIẾN\s*ĐẤU|SỰ\s*KIỆN)\b/iu;
 
+const HUD_BLOCK_HEADER_RE =
+  /^\s*(?:\*{1,2}|_{1,2})?(?:(?:⛰️|🎮|⚽|✍️?|📊|📋|🧭|🏛️|💎)\s*)?\[(?:THÁI\s*SƠ\s*LINH\s*GIỚI[^\]]*|EA\s*(?:SPORTS\s*)?FC\s*26[^\]]*HUD|EIDOLON[^\]]*HUD|KAIRO[^\]]*HUD|KHỞI\s*ĐIỂM[^\]]*HUD|[^\]]*(?:TU\s*TIÊN\s*VRMMO\s*HUD|PLAYER\s+CAREER\s+HUD|HỒ\s+SƠ\s+TÁC\s+GIẢ|STATUS\s+HUD|BẢNG\s+TRẠNG\s+THÁI(?:\s+&\s+HUD)?))\s*\](?:\*{1,2}|_{1,2})?\s*$/iu;
+const HUD_BODY_LINE_RE =
+  /^\s*(?:[━─═]{3,}|(?:⛰️|🌐|⏳|💎|🏛️|🧘|💠|📍|📊|❤️|📜|⚔️|🥋|🎒|👥|🏟️|📅|⭐|⚡|🔥|👔|💰|🏠|🤝|🕒|🏆|🎯|📈|💵|🎮|🛡️|📌|📋|🧬|💫|✍️?|💬|👤|🏢|📝|📖|🏅|🏷️?|🎭|💡|🔮|🌌|⚽|🌿|🌟|🎲|🔒|⏰))/u;
+const HUD_PLAIN_FIELD_RE =
+  /^\s*(?:Cảnh\s*giới|Trạng\s*thái|Tứ\s*Căn\s*Cơ|Linh\s*căn|Đạo\s*thai|Thể\s*chất|Căn\s*cốt|Địa\s*vực|Khí\s*huyết|Linh\s*lực|Chỉ\s*số|Nhiệm\s*vụ|Công\s*pháp|Pháp\s*bảo|Túi\s*trữ\s*vật|Đồng\s*đạo|Đấu\s*Giá\s*Hội|Bế\s*quan|Linh\s*thạch)\s*[:：]/i;
+const HUD_DIVIDER_LINE_RE = /^\s*[━─═]{3,}\s*$/;
+
+function isHudClusterLine(line: string): boolean {
+  const trimmed = line.trim();
+  if (!trimmed) return false;
+  if (
+    INNER_THOUGHT_HEADER_RE.test(line) ||
+    PARALLEL_WORLD_HEADER_RE.test(line) ||
+    /^\s*(?:\[\s*(?:Gợi\s*ý|Lựa\s*chọn)\b|<\/?(?:lk_choices|wave_mind|wave_parallel|parallel_world|inner_thought|mvu_state)\b)/i.test(
+      line,
+    )
+  ) {
+    return false;
+  }
+  return (
+    HUD_BLOCK_HEADER_RE.test(trimmed) ||
+    HUD_BODY_LINE_RE.test(trimmed) ||
+    HUD_PLAIN_FIELD_RE.test(trimmed)
+  );
+}
+
+function buildCollapsedHudMeta(hudLines: string[]): {
+  title: string;
+  summary: string;
+} {
+  const nonDivider = hudLines
+    .map((ln) => ln.trim())
+    .filter((ln) => ln.length > 0 && !HUD_DIVIDER_LINE_RE.test(ln));
+  const joined = nonDivider.join('\n');
+  const isXianxiaHud =
+    /THÁI\s*SƠ\s*LINH\s*GIỚI|TU\s*TIÊN\s*VRMMO/i.test(joined) ||
+    (/Cảnh\s*giới\s*[:：]/i.test(joined) &&
+      /Linh\s*lực|Linh\s*thạch|Tứ\s*Căn\s*Cơ/i.test(joined));
+
+  if (isXianxiaHud) {
+    const realmMatch = /Cảnh\s*giới\s*[:：]\s*([^|\n]+)/i.exec(joined);
+    const manaMatch = /Linh\s*lực\s*[:：]?\s*(\d+\s*\/\s*\d+)/i.exec(joined);
+    const stonesMatch = /Linh\s*thạch\s*[:：]\s*([^|\n]+)/i.exec(joined);
+    const summaryParts = [
+      realmMatch ? realmMatch[1].trim() : '',
+      manaMatch ? `Linh lực ${manaMatch[1].replace(/\s+/g, '')}` : '',
+      stonesMatch ? stonesMatch[1].trim() : '',
+    ].filter(Boolean);
+    return {
+      title: '⛰️ Bảng Trạng Thái & HUD Tu Tiên',
+      summary: summaryParts.join(' · '),
+    };
+  }
+
+  const headerLine = nonDivider.find((ln) => HUD_BLOCK_HEADER_RE.test(ln));
+  const cleanHeader = headerLine
+    ? headerLine
+        .replace(/[*_]/g, '')
+        .replace(/[\[\]]/g, '')
+        .replace(/\s+/g, ' ')
+        .trim()
+    : '📊 Bảng Trạng Thái & HUD';
+
+  const detailSnippets: string[] = [];
+  for (const ln of nonDivider) {
+    if (ln === headerLine) continue;
+    const cleaned = ln
+      .replace(/^[\p{Extended_Pictographic}\uFE0F\s]+/u, '')
+      .split('|')[0]
+      .trim();
+    if (!cleaned || cleaned.length < 3) continue;
+    detailSnippets.push(cleaned);
+    if (detailSnippets.length >= 2) break;
+  }
+
+  return {
+    title: cleanHeader,
+    summary: detailSnippets.join(' · '),
+  };
+}
+
 const BOX_DRAWING_LINE_RE = /^\s*[╔╠╚║┌├└│═─]{2,}/;
 const HORIZONTAL_RULE_RE = /^\s*(?:[-*_]{3,}|═{3,}|─{3,})\s*$/;
 const UNORDERED_LIST_RE = /^\s*(?:[-*•▪▸])\s+(.+)$/;
@@ -593,6 +675,36 @@ function compileStoryTextToHtml(
       return `<details class="my-3.5 overflow-hidden rounded-xl border border-rose-400/25 bg-[#14172a]/90"><summary class="flex cursor-pointer list-none items-center justify-between gap-2 px-3.5 py-2 text-xs font-semibold text-rose-200 select-none hover:bg-white/[0.04]"><span>💗 Tiếng lòng</span><span class="text-[11px] font-normal text-slate-400">Chạm để mở / thu gọn</span></summary><div class="border-t border-white/[0.07] px-3.5 py-2.5 text-[14.5px] leading-relaxed text-slate-200/95">${innerBody}</div></details>`;
     };
 
+    const renderCollapsibleHudHtml = (rawHudLines: string[]): string => {
+      const cleanedLines = rawHudLines
+        .map((ln) => ln.trimEnd())
+        .filter((ln) => ln.trim().length > 0);
+      if (cleanedLines.length === 0) return '';
+      const { title, summary } = buildCollapsedHudMeta(cleanedLines);
+      const hasSearchMatch = Boolean(
+        searchRegex &&
+          cleanedLines.some((ln) => {
+            searchRegex.lastIndex = 0;
+            return searchRegex.test(ln);
+          }),
+      );
+      const bodyHtml = cleanedLines
+        .filter((ln) => !HUD_DIVIDER_LINE_RE.test(ln.trim()))
+        .map((ln) => {
+          const isHeader = HUD_BLOCK_HEADER_RE.test(ln.trim());
+          const formatted = formatInlineHtml(ln.trim(), charMatcher, searchRegex);
+          if (isHeader) {
+            return `<div class="mb-1 border-b border-emerald-400/15 pb-1 text-[12px] font-bold tracking-wide text-emerald-300 sm:text-[13px]">${formatted}</div>`;
+          }
+          return `<div class="leading-[1.65] text-slate-200/95">${formatted}</div>`;
+        })
+        .join('');
+      const summaryHtml = summary
+        ? `<span class="text-[11px] font-normal text-slate-300/85 tabular-nums"> · ${escapeHtml(summary)}</span>`
+        : '';
+      return `<details class="my-3.5 overflow-hidden rounded-xl border border-emerald-400/20 bg-[#0d1626]/85 shadow-sm"${hasSearchMatch ? ' open' : ''}><summary class="flex cursor-pointer list-none items-center justify-between gap-2 px-3 py-2 text-xs select-none hover:bg-white/[0.04] [&::-webkit-details-marker]:hidden"><div class="min-w-0 flex-1 truncate"><span class="font-semibold text-emerald-300">${escapeHtml(title)}</span>${summaryHtml}</div><span class="shrink-0 text-[10.5px] font-normal text-slate-400">[Chạm để mở / thu gọn]</span></summary><div class="space-y-1 border-t border-emerald-400/15 bg-[#0a111f]/75 px-3 py-2.5 text-[12.5px] leading-[1.65] text-slate-200 tabular-nums sm:px-3.5 sm:text-[13.5px]">${bodyHtml}</div></details>`;
+    };
+
     const lines = normalizedForInlineMind.split(/\r?\n/);
     const chunks: string[] = [];
     let i = 0;
@@ -671,9 +783,22 @@ function compileStoryTextToHtml(
           i += 1;
         }
         if (i < lines.length) i += 1;
-        chunks.push(
-          `<pre class="my-3 overflow-x-auto rounded-xl border border-white/[0.08] bg-[#0b1220] p-3 font-mono text-[12.5px] leading-relaxed text-slate-200 whitespace-pre-wrap break-words">${escapeHtml(codeLines.join('\n'))}</pre>`,
-        );
+        const nonEmptyCodeLines = codeLines.filter((cl) => cl.trim().length > 0);
+        const hudRatio =
+          nonEmptyCodeLines.length > 0
+            ? nonEmptyCodeLines.filter((cl) => isHudClusterLine(cl)).length /
+              nonEmptyCodeLines.length
+            : 0;
+        if (
+          nonEmptyCodeLines.length >= 3 &&
+          (HUD_BLOCK_HEADER_RE.test(nonEmptyCodeLines[0].trim()) || hudRatio >= 0.65)
+        ) {
+          chunks.push(renderCollapsibleHudHtml(codeLines));
+        } else {
+          chunks.push(
+            `<pre class="my-3 overflow-x-auto rounded-xl border border-white/[0.08] bg-[#0b1220] p-3 font-mono text-[12.5px] leading-relaxed text-slate-200 whitespace-pre-wrap break-words">${escapeHtml(codeLines.join('\n'))}</pre>`,
+          );
+        }
         continue;
       }
 
@@ -720,6 +845,63 @@ function compileStoryTextToHtml(
           );
         }
         continue;
+      }
+
+      // Multi-line HUD status block (e.g. ⛰️ [THÁI SƠ LINH GIỚI · TU TIÊN VRMMO HUD]) -> collapsible closed by default
+      const looksLikeHudHeader = HUD_BLOCK_HEADER_RE.test(trimmed);
+      let looksLikeUnheadedHud = false;
+      if (!looksLikeHudHeader && HUD_BODY_LINE_RE.test(trimmed) && !HUD_DIVIDER_LINE_RE.test(trimmed)) {
+        let nonDividerBodyHits = 1;
+        let lookahead = i + 1;
+        while (lookahead < lines.length && lookahead <= i + 6) {
+          const lt = lines[lookahead].trim();
+          if (!lt || HUD_DIVIDER_LINE_RE.test(lt)) {
+            lookahead += 1;
+            continue;
+          }
+          if (isHudClusterLine(lines[lookahead])) {
+            nonDividerBodyHits += 1;
+            lookahead += 1;
+            if (nonDividerBodyHits >= 3) {
+              looksLikeUnheadedHud = true;
+              break;
+            }
+          } else {
+            break;
+          }
+        }
+      }
+
+      if (looksLikeHudHeader || looksLikeUnheadedHud) {
+        const hudLines: string[] = [lines[i]];
+        let j = i + 1;
+        while (j < lines.length) {
+          const nextLine = lines[j];
+          const nextTrimmed = nextLine.trim();
+          if (!nextTrimmed) {
+            let probe = j + 1;
+            while (probe < lines.length && !lines[probe].trim()) probe += 1;
+            if (probe < lines.length && isHudClusterLine(lines[probe])) {
+              j += 1;
+              continue;
+            }
+            break;
+          }
+          if (isHudClusterLine(nextLine)) {
+            hudLines.push(nextLine);
+            j += 1;
+            continue;
+          }
+          break;
+        }
+        const meaningfulHudLines = hudLines.filter(
+          (ln) => ln.trim().length > 0 && !HUD_DIVIDER_LINE_RE.test(ln.trim()),
+        );
+        if (meaningfulHudLines.length >= 2) {
+          chunks.push(renderCollapsibleHudHtml(hudLines));
+          i = j;
+          continue;
+        }
       }
 
       // Standalone System Notification line without `>` prefix

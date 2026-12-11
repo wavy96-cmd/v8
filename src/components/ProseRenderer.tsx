@@ -370,15 +370,18 @@ function findUnclosedSpecialBlockEnd(
 }
 
 const HUD_EMOJI_LINE_RE =
-  /^(?:⚽|🏟️|📅|⭐|⚡|🔥|💎|🌐|👔|💰|📊|❤️|🏠|🤝|📍|🕒|🏆|🎯|📈|👥|💵|🎮|🛡️|⚔️|🎒|📌|📋|🧬|💫|✍️?|💬|👤|🏢|📝|📖|🏅|🏷️?|🎭|💡|━)/u;
+  /^(?:⚽|🏟️|📅|⭐|⚡|🔥|💎|🌐|👔|💰|📊|❤️|🏠|🤝|📍|🕒|🏆|🎯|📈|👥|💵|🎮|🛡️|⚔️|🎒|📌|📋|🧬|💫|✍️?|💬|👤|🏢|📝|📖|🏅|🏷️?|🎭|💡|⛰️|⏳|🏛️|🧘|💠|🌿|🌟|📜|🥋|🎲|🔒|⏰|━)/u;
 
 const HUD_TITLE_LINE_RE =
-  /^(?:(?:⚽|✍️?)\s*)?\[(?:EA\s*(?:SPORTS\s*)?FC\s*26[^\]]*HUD|KHỞI\s*ĐIỂM[^\]]*HUD|[^\]]*(?:PLAYER\s+CAREER\s+HUD|HỒ\s+SƠ\s+TÁC\s+GIẢ|STATUS\s+HUD|BẢNG\s+TRẠNG\s+THÁI|THÔNG\s+TIN\s+HIỆN\s+TẠI)[^\]]*)\]/i;
+  /^(?:(?:⚽|✍️?|⛰️|🎮|📊|📋)\s*)?\[(?:THÁI\s*SƠ\s*LINH\s*GIỚI[^\]]*|EA\s*(?:SPORTS\s*)?FC\s*26[^\]]*HUD|KHỞI\s*ĐIỂM[^\]]*HUD|[^\]]*(?:TU\s*TIÊN\s*VRMMO\s*HUD|PLAYER\s+CAREER\s+HUD|HỒ\s+SƠ\s+TÁC\s+GIẢ|STATUS\s+HUD|BẢNG\s+TRẠNG\s+THÁI|THÔNG\s+TIN\s+HIỆN\s+TẠI)[^\]]*)\]/i;
+
+const HUD_DIVIDER_RE = /^\s*[━─═]{3,}\s*$/;
 
 function isHudStatusParagraph(part: string): boolean {
   const trimmed = part.trim();
   if (!trimmed) return false;
   if (
+    /⛰️?\s*\[THÁI\s*SƠ\s*LINH\s*GIỚI[^\]]*HUD\]/i.test(trimmed) ||
     /⚽?\s*\[EA\s*(?:SPORTS\s*)?FC\s*26\s*[·|]\s*PLAYER\s*CAREER\s*HUD\]/i.test(
       trimmed,
     ) ||
@@ -397,6 +400,46 @@ function isHudStatusParagraph(part: string): boolean {
     (ln) => HUD_EMOJI_LINE_RE.test(ln) || HUD_TITLE_LINE_RE.test(ln),
   ).length;
   return hudLineCount >= 4 && hudLineCount / lines.length >= 0.6;
+}
+
+function buildProseHudSummary(lines: string[]): { title: string; summary: string } {
+  const nonDivider = lines.map((l) => l.trim()).filter((l) => l && !HUD_DIVIDER_RE.test(l));
+  const joined = nonDivider.join('\n');
+  const isXianxiaHud =
+    /THÁI\s*SƠ\s*LINH\s*GIỚI|TU\s*TIÊN\s*VRMMO/i.test(joined) ||
+    (/Cảnh\s*giới\s*[:：]/i.test(joined) && /Linh\s*lực|Linh\s*thạch|Tứ\s*Căn\s*Cơ/i.test(joined));
+
+  if (isXianxiaHud) {
+    const realmMatch = /Cảnh\s*giới\s*[:：]\s*([^|\n]+)/i.exec(joined);
+    const manaMatch = /Linh\s*lực\s*[:：]?\s*(\d+\s*\/\s*\d+)/i.exec(joined);
+    const stonesMatch = /Linh\s*thạch\s*[:：]\s*([^|\n]+)/i.exec(joined);
+    const parts = [
+      realmMatch ? realmMatch[1].trim() : '',
+      manaMatch ? `Linh lực ${manaMatch[1].replace(/\s+/g, '')}` : '',
+      stonesMatch ? stonesMatch[1].trim() : '',
+    ].filter(Boolean);
+    return {
+      title: '⛰️ Bảng Trạng Thái & HUD Tu Tiên',
+      summary: parts.join(' · '),
+    };
+  }
+
+  const headerLine = nonDivider.find((ln) => HUD_TITLE_LINE_RE.test(ln));
+  const title = headerLine
+    ? headerLine.replace(/[*_[\]]/g, '').replace(/\s+/g, ' ').trim()
+    : '📊 Bảng Trạng Thái & HUD';
+  const snippets: string[] = [];
+  for (const ln of nonDivider) {
+    if (ln === headerLine) continue;
+    const cleaned = ln
+      .replace(/^[\p{Extended_Pictographic}\uFE0F\s]+/u, '')
+      .split('|')[0]
+      .trim();
+    if (!cleaned || cleaned.length < 3) continue;
+    snippets.push(cleaned);
+    if (snippets.length >= 2) break;
+  }
+  return { title, summary: snippets.join(' · ') };
 }
 
 function stripResidualFenceWrappers(raw: string, isStreaming = false): string {
@@ -983,39 +1026,77 @@ const HudStatusCard = memo(function HudStatusCard({
   content,
   highlightQuery,
 }: HudStatusCardProps) {
+  const [manualExpanded, setManualExpanded] = useState(false);
+
+  const hasSearchMatch = useMemo(() => {
+    if (!highlightQuery || !highlightQuery.trim()) return false;
+    return findMatchRanges(content, highlightQuery).length > 0;
+  }, [content, highlightQuery]);
+
+  const isExpanded = manualExpanded || hasSearchMatch;
+
   const lines = useMemo(
     () =>
       content
         .split(/\r?\n/)
         .map((ln) => ln.trimEnd())
-        .filter((ln) => ln.trim().length > 0),
+        .filter((ln) => ln.trim().length > 0 && !HUD_DIVIDER_RE.test(ln.trim())),
     [content],
   );
 
+  const { title, summary } = useMemo(() => buildProseHudSummary(lines), [lines]);
+
   return (
-    <div className="my-3 min-w-0 max-w-full overflow-hidden rounded-xl border border-emerald-400/20 bg-[#0d1626]/85 px-3 py-2.5 shadow-sm sm:px-4 sm:py-3">
-      <div className="space-y-1 min-w-0 max-w-full text-[12.5px] leading-[1.65] text-slate-200 tabular-nums sm:text-[13.5px]">
-        {lines.map((line, i) => {
-          const isTitle = HUD_TITLE_LINE_RE.test(line.trim());
-          return (
-            <div
-              key={i}
-              className={`min-w-0 max-w-full whitespace-pre-wrap break-words [overflow-wrap:anywhere] ${
-                isTitle
-                  ? 'mb-1.5 border-b border-emerald-400/15 pb-1.5 text-[12px] font-bold tracking-wide text-emerald-300 sm:text-[13px]'
-                  : 'text-slate-200/95'
-              }`}
-            >
-              {renderStyledRuns(
-                line,
-                highlightQuery,
-                false,
-                isTitle ? 'text-emerald-300 font-semibold' : 'text-slate-200/95',
-              )}
-            </div>
-          );
-        })}
-      </div>
+    <div className="my-3 min-w-0 max-w-full overflow-hidden rounded-xl border border-emerald-400/20 bg-[#0d1626]/85 shadow-sm">
+      <button
+        type="button"
+        onClick={() => setManualExpanded((prev) => !prev)}
+        aria-expanded={isExpanded}
+        className="flex min-h-[40px] w-full items-center justify-between gap-2 px-3 py-2 text-left transition-colors hover:bg-white/[0.04] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400/50 sm:px-3.5"
+      >
+        <div className="min-w-0 flex-1 truncate text-xs">
+          <span className="font-semibold text-emerald-300">{title}</span>
+          {summary && (
+            <span className="text-[11px] font-normal text-slate-300/85 tabular-nums">
+              {' '}
+              · {summary}
+            </span>
+          )}
+        </div>
+        <span className="inline-flex shrink-0 items-center gap-1 text-[10.5px] font-normal text-slate-400">
+          <span>[Chạm để mở / thu gọn]</span>
+          {isExpanded ? (
+            <ChevronUp className="h-3.5 w-3.5" />
+          ) : (
+            <ChevronDown className="h-3.5 w-3.5" />
+          )}
+        </span>
+      </button>
+
+      {isExpanded && (
+        <div className="space-y-1 min-w-0 max-w-full border-t border-emerald-400/15 bg-[#0a111f]/75 px-3 py-2.5 text-[12.5px] leading-[1.65] text-slate-200 tabular-nums sm:px-4 sm:py-3 sm:text-[13.5px]">
+          {lines.map((line, i) => {
+            const isTitle = HUD_TITLE_LINE_RE.test(line.trim());
+            return (
+              <div
+                key={i}
+                className={`min-w-0 max-w-full whitespace-pre-wrap break-words [overflow-wrap:anywhere] ${
+                  isTitle
+                    ? 'mb-1.5 border-b border-emerald-400/15 pb-1.5 text-[12px] font-bold tracking-wide text-emerald-300 sm:text-[13px]'
+                    : 'text-slate-200/95'
+                }`}
+              >
+                {renderStyledRuns(
+                  line,
+                  highlightQuery,
+                  false,
+                  isTitle ? 'text-emerald-300 font-semibold' : 'text-slate-200/95',
+                )}
+              </div>
+            );
+          })}
+        </div>
+      )}
     </div>
   );
 });

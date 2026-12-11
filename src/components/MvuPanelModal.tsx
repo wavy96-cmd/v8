@@ -2014,6 +2014,7 @@ export function MvuPanelModal({
         isLiveStream={isLiveStream}
         onClose={onClose}
         onInjectAction={onInjectAction}
+        onUpdateSnapshot={onUpdateSnapshot}
       />,
       document.body,
     );

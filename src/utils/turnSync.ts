@@ -554,8 +554,29 @@ function resolvePreservedMvuForTruncatedTurn(
     return patch.mvuState;
   }
   if (patch && typeof patch.assistant === 'string' && patch.assistant.trim()) {
-    const fromPatchedAssistant = extractMvuStateFromText(patch.assistant);
+    let prevSnap: MvuSnapshot | null = null;
+    for (let i = turnIndex - 1; i >= 0; i -= 1) {
+      const candidate = extractTurnMvuSnapshot(allTurns[i]);
+      if (candidate) {
+        prevSnap = candidate;
+        break;
+      }
+    }
+    const fromPatchedAssistant = extractMvuStateFromText(patch.assistant, {
+      previousMvu: prevSnap,
+      userText: allTurns[turnIndex]?.user,
+      allowTraitOverride: true,
+    });
     if (hasValidMvuSnapshot(fromPatchedAssistant)) {
+      if (fromPatchedAssistant.eidolonVrmmo?.modeVariant === 'xianxia_vrmmo') {
+        return {
+          ...fromPatchedAssistant,
+          eidolonVrmmo: {
+            ...fromPatchedAssistant.eidolonVrmmo,
+            traitsManualEditAt: Date.now(),
+          },
+        };
+      }
       return fromPatchedAssistant;
     }
   }

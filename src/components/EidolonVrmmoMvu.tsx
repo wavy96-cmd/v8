@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   Backpack,
+  Check,
   Clock,
   Coins,
   Compass,
@@ -13,6 +14,7 @@ import {
   LogIn,
   LogOut,
   MapPin,
+  Pencil,
   ScrollText,
   Shield,
   Sparkles,
@@ -36,7 +38,10 @@ import {
   sanitizeEidolonEquipmentState,
   sanitizeEidolonVrmmoMeta,
 } from '../utils/eidolonVrmmoMvuHelper';
-import { sanitizeXianxiaVrmmoMeta } from '../utils/xianxiaVrmmoHelper';
+import {
+  sanitizeXianxiaVrmmoMeta,
+  syncXianxiaVrmmoSnapshotFromMeta,
+} from '../utils/xianxiaVrmmoHelper';
 import { ResolvedAvatarImage } from './ResolvedAvatarImage';
 
 interface EidolonVrmmoMvuProps {
@@ -49,6 +54,7 @@ interface EidolonVrmmoMvuProps {
   isLiveStream?: boolean;
   onClose: () => void;
   onInjectAction?: (text: string) => void;
+  onUpdateSnapshot?: (nextSnapshot: MvuSnapshot, notice?: string) => void;
 }
 
 type EidolonTabId = 'character' | 'gear' | 'reallife';
@@ -99,10 +105,19 @@ export function EidolonVrmmoMvu({
   isLiveStream,
   onClose,
   onInjectAction,
+  onUpdateSnapshot,
 }: EidolonVrmmoMvuProps) {
   const [activeTab, setActiveTab] = useState<EidolonTabId>('character');
   const [isHeaderExpanded, setIsHeaderExpanded] = useState(false);
   const [liveTickSec, setLiveTickSec] = useState(0);
+  const [isEditingTraits, setIsEditingTraits] = useState(false);
+  const [traitDraft, setTraitDraft] = useState({
+    spiritRoot: '',
+    daoEmbryo: '',
+    physique: '',
+    rootBone: '',
+  });
+  const [traitSavedNotice, setTraitSavedNotice] = useState<string | null>(null);
 
   const meta: MvuEidolonVrmmoMeta = useMemo(() => {
     if (snapshot?.eidolonVrmmo) {
@@ -194,8 +209,16 @@ export function EidolonVrmmoMvu({
         const targetSpot =
           [meta.region, meta.subLocation].filter(Boolean).join(' · ') ||
           'Vân Hoang Đại Lục';
+        const realmDisplay =
+          meta.cultivationRealm || meta.currentClass || 'Luyện Khí · Tầng 1';
+        const realmPct = Math.max(
+          0,
+          Math.min(100, Math.round(meta.realmProgress ?? meta.exp ?? 5)),
+        );
+        const sectDisplay =
+          meta.sectStatus || meta.guildName || 'Tán Tu Tự Do (Chưa gia nhập Tông Môn)';
         onInjectAction(
-          `Tôi kích hoạt thiết bị Thần Thức kết nối trở lại Thái Sơ Linh Giới dưới đạo hiệu ${meta.ign} tại ${targetSpot}, kiểm tra thời gian bế quan offline và đồng bộ tu vi nhận được.`,
+          `Tôi kích hoạt thiết bị Thần Thức kết nối trở lại Thái Sơ Linh Giới dưới đạo hiệu ${meta.ign} tại ${targetSpot}, kiểm tra thời gian bế quan offline và đồng bộ tu vi nhận được. [Mốc hiện tại trước khi đồng bộ: Cảnh giới ${realmDisplay} (${realmPct}%) · Tông môn: ${sectDisplay} — CHỈ cộng dồn tu vi/thuần thục mới vào nền hiện tại, giữ nguyên hoặc tăng, tuyệt đối không tính lại từ 0 hay hạ cấp].`,
         );
       }
       onClose();
@@ -712,12 +735,37 @@ export function EidolonVrmmoMvu({
                       <Shield className="h-3.5 w-3.5 text-emerald-400" />
                       Đạo Đồ, Căn Cơ & Chu Kỳ Linh Giới
                     </div>
-                    <span className="text-[11px] text-slate-300">
-                      Linh thạch:{' '}
-                      <strong className="font-mono text-amber-200">
-                        {meta.spiritStones || meta.gold}
-                      </strong>
-                    </span>
+                    <div className="flex flex-wrap items-center gap-2">
+                      {onUpdateSnapshot && snapshot && !isLiveStream && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (isEditingTraits) {
+                              setIsEditingTraits(false);
+                              return;
+                            }
+                            setTraitDraft({
+                              spiritRoot: meta.spiritRoot || '',
+                              daoEmbryo: meta.daoEmbryo || '',
+                              physique: meta.physique || '',
+                              rootBone: meta.rootBone || '',
+                            });
+                            setTraitSavedNotice(null);
+                            setIsEditingTraits(true);
+                          }}
+                          className="inline-flex items-center gap-1 rounded-md border border-emerald-400/30 bg-emerald-500/10 px-2 py-0.5 text-[10px] font-semibold text-emerald-200 hover:bg-emerald-500/20"
+                        >
+                          <Pencil className="h-3 w-3" />
+                          {isEditingTraits ? 'Hủy chỉnh' : 'Chỉnh tay Tứ Căn Cơ'}
+                        </button>
+                      )}
+                      <span className="text-[11px] text-slate-300">
+                        Linh thạch:{' '}
+                        <strong className="font-mono text-amber-200">
+                          {meta.spiritStones || meta.gold}
+                        </strong>
+                      </span>
+                    </div>
                   </div>
 
                   {/* Realm progress bar */}
@@ -741,43 +789,145 @@ export function EidolonVrmmoMvu({
                     </div>
                   </div>
 
-                  <div className="grid grid-cols-1 gap-2 text-[11px] sm:grid-cols-2">
-                    <div className="rounded-lg border border-emerald-400/20 bg-emerald-500/[0.05] px-2.5 py-2">
-                      <div className="text-[10px] font-semibold uppercase tracking-wider text-emerald-300/85">
-                        Linh Căn · Dẫn Khí &amp; Thuộc Tính
-                      </div>
-                      <div className="mt-0.5 text-slate-100 whitespace-normal break-words">
-                        {meta.spiritRoot || 'Tam Linh Căn'}
-                      </div>
+                  {traitSavedNotice && (
+                    <div className="rounded-lg border border-emerald-400/30 bg-emerald-500/10 px-2.5 py-1.5 text-[11px] text-emerald-200">
+                      {traitSavedNotice}
                     </div>
+                  )}
 
-                    <div className="rounded-lg border border-violet-400/20 bg-violet-500/[0.05] px-2.5 py-2">
-                      <div className="text-[10px] font-semibold uppercase tracking-wider text-violet-300/85">
-                        Đạo Thai · Đại Đạo &amp; Kháng Tâm Ma
+                  {isEditingTraits ? (
+                    <div className="space-y-2.5 rounded-lg border border-emerald-400/30 bg-black/35 p-3 text-[11px]">
+                      <div className="text-[10px] font-semibold uppercase tracking-wider text-emerald-300">
+                        Cập nhật &amp; Khóa Bất Biến Tứ Căn Cơ
                       </div>
-                      <div className="mt-0.5 text-slate-100 whitespace-normal break-words">
-                        {meta.daoEmbryo || 'Phàm Thai Ngộ Đạo'}
+                      <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                        <label className="space-y-1">
+                          <span className="block text-[10px] text-emerald-300/85">Linh Căn</span>
+                          <input
+                            type="text"
+                            value={traitDraft.spiritRoot}
+                            onChange={(e) =>
+                              setTraitDraft((prev) => ({ ...prev, spiritRoot: e.target.value }))
+                            }
+                            className="w-full rounded-md border border-white/15 bg-[#0c121e] px-2 py-1.5 text-xs text-slate-100 focus:border-emerald-400/60 focus:outline-none"
+                            placeholder="VD: Hỗn Độn Ngũ Hành Linh Căn"
+                          />
+                        </label>
+                        <label className="space-y-1">
+                          <span className="block text-[10px] text-violet-300/85">Đạo Thai</span>
+                          <input
+                            type="text"
+                            value={traitDraft.daoEmbryo}
+                            onChange={(e) =>
+                              setTraitDraft((prev) => ({ ...prev, daoEmbryo: e.target.value }))
+                            }
+                            className="w-full rounded-md border border-white/15 bg-[#0c121e] px-2 py-1.5 text-xs text-slate-100 focus:border-violet-400/60 focus:outline-none"
+                            placeholder="VD: Thái Sơ Kiếm Thai"
+                          />
+                        </label>
+                        <label className="space-y-1">
+                          <span className="block text-[10px] text-sky-300/85">Thể Chất</span>
+                          <input
+                            type="text"
+                            value={traitDraft.physique}
+                            onChange={(e) =>
+                              setTraitDraft((prev) => ({ ...prev, physique: e.target.value }))
+                            }
+                            className="w-full rounded-md border border-white/15 bg-[#0c121e] px-2 py-1.5 text-xs text-slate-100 focus:border-sky-400/60 focus:outline-none"
+                            placeholder="VD: Tiên Thiên Đạo Thể"
+                          />
+                        </label>
+                        <label className="space-y-1">
+                          <span className="block text-[10px] text-amber-300/85">Căn Cốt</span>
+                          <input
+                            type="text"
+                            value={traitDraft.rootBone}
+                            onChange={(e) =>
+                              setTraitDraft((prev) => ({ ...prev, rootBone: e.target.value }))
+                            }
+                            className="w-full rounded-md border border-white/15 bg-[#0c121e] px-2 py-1.5 text-xs text-slate-100 focus:border-amber-400/60 focus:outline-none"
+                            placeholder="VD: Chí Tôn Tiên Cốt"
+                          />
+                        </label>
+                      </div>
+                      <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
+                        <button
+                          type="button"
+                          onClick={() => setIsEditingTraits(false)}
+                          className="rounded-md border border-white/15 px-2.5 py-1 text-[11px] text-slate-300 hover:bg-white/5"
+                        >
+                          Hủy
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (!onUpdateSnapshot || !snapshot) return;
+                            const nextMeta: MvuEidolonVrmmoMeta = {
+                              ...meta,
+                              spiritRoot: traitDraft.spiritRoot.trim() || meta.spiritRoot,
+                              daoEmbryo: traitDraft.daoEmbryo.trim() || meta.daoEmbryo,
+                              physique: traitDraft.physique.trim() || meta.physique,
+                              rootBone: traitDraft.rootBone.trim() || meta.rootBone,
+                              traitsManualEditAt: Date.now(),
+                            };
+                            const nextSnap = syncXianxiaVrmmoSnapshotFromMeta(
+                              nextMeta,
+                              snapshot,
+                              mcName,
+                            );
+                            onUpdateSnapshot(
+                              nextSnap,
+                              'Đã cập nhật & khóa bất biến Tứ Căn Cơ mới.',
+                            );
+                            setIsEditingTraits(false);
+                            setTraitSavedNotice('Đã khóa Tứ Căn Cơ mới cho các trang sau.');
+                          }}
+                          className="inline-flex items-center gap-1 rounded-md bg-emerald-500/85 px-2.5 py-1 text-[11px] font-semibold text-slate-950 hover:bg-emerald-400"
+                        >
+                          <Check className="h-3.5 w-3.5" />
+                          Lưu &amp; Khóa Bất Biến
+                        </button>
                       </div>
                     </div>
+                  ) : (
+                    <div className="grid grid-cols-1 gap-2 text-[11px] sm:grid-cols-2">
+                      <div className="rounded-lg border border-emerald-400/20 bg-emerald-500/[0.05] px-2.5 py-2">
+                        <div className="text-[10px] font-semibold uppercase tracking-wider text-emerald-300/85">
+                          Linh Căn · Dẫn Khí &amp; Thuộc Tính
+                        </div>
+                        <div className="mt-0.5 text-slate-100 whitespace-normal break-words">
+                          {meta.spiritRoot || 'Chưa xác định'}
+                        </div>
+                      </div>
 
-                    <div className="rounded-lg border border-sky-400/20 bg-sky-500/[0.05] px-2.5 py-2">
-                      <div className="text-[10px] font-semibold uppercase tracking-wider text-sky-300/85">
-                        Thể Chất · Nhục Thân &amp; Chống Chịu
+                      <div className="rounded-lg border border-violet-400/20 bg-violet-500/[0.05] px-2.5 py-2">
+                        <div className="text-[10px] font-semibold uppercase tracking-wider text-violet-300/85">
+                          Đạo Thai · Đại Đạo &amp; Kháng Tâm Ma
+                        </div>
+                        <div className="mt-0.5 text-slate-100 whitespace-normal break-words">
+                          {meta.daoEmbryo || 'Chưa xác định'}
+                        </div>
                       </div>
-                      <div className="mt-0.5 text-slate-100 whitespace-normal break-words">
-                        {meta.physique || 'Phàm Thân Kiên Cố'}
-                      </div>
-                    </div>
 
-                    <div className="rounded-lg border border-amber-400/20 bg-amber-500/[0.05] px-2.5 py-2">
-                      <div className="text-[10px] font-semibold uppercase tracking-wider text-amber-300/85">
-                        Căn Cốt · Kinh Mạch &amp; Đột Phá
+                      <div className="rounded-lg border border-sky-400/20 bg-sky-500/[0.05] px-2.5 py-2">
+                        <div className="text-[10px] font-semibold uppercase tracking-wider text-sky-300/85">
+                          Thể Chất · Nhục Thân &amp; Chống Chịu
+                        </div>
+                        <div className="mt-0.5 text-slate-100 whitespace-normal break-words">
+                          {meta.physique || 'Chưa xác định'}
+                        </div>
                       </div>
-                      <div className="mt-0.5 text-slate-100 whitespace-normal break-words">
-                        {meta.rootBone || 'Trung Chính Kinh Mạch'}
+
+                      <div className="rounded-lg border border-amber-400/20 bg-amber-500/[0.05] px-2.5 py-2">
+                        <div className="text-[10px] font-semibold uppercase tracking-wider text-amber-300/85">
+                          Căn Cốt · Kinh Mạch &amp; Đột Phá
+                        </div>
+                        <div className="mt-0.5 text-slate-100 whitespace-normal break-words">
+                          {meta.rootBone || 'Chưa xác định'}
+                        </div>
                       </div>
                     </div>
-                  </div>
+                  )}
 
                   <div className="grid grid-cols-1 gap-2 text-[11px] sm:grid-cols-2">
                     <div className="rounded-lg border border-white/10 bg-black/30 px-2.5 py-2">
