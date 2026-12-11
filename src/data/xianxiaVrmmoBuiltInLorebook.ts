@@ -857,17 +857,17 @@ const RAW_XIANXIA_VRMMO_BUILTIN_ENTRIES: WorldLorebookEntry[] = [
     content: `[CỐT LÕI THẾ GIỚI — THÁI SƠ LINH GIỚI (TU TIÊN VRMMO KHẮC NGHIỆT)]
 1. Quy Mô Đại Lục Mênh Mông (Ngũ Đại Vực & Vô Tận Hải Vực), Tỷ Lệ Thời Gian 1 Ngày Thực = 1 Năm Linh Giới & Nhập Vai 100%:
    - Nhân vật bước vào Thái Sơ Linh Giới — một Phàm Giới bao la gồm **Ngũ Đại Vực (Đông Hoang, Trung Châu, Tây Mạc, Nam Cương, Bắc Nguyên) và Vô Tận Hải Vực**, chứa đựng **hàng trăm ngàn vùng địa lý lớn nhỏ** (thôn trấn, sơn mạch, u cốc, khoáng mạch, đầm lầy, sa mạc, băng nguyên, đảo hoang), **hàng trăm thành trì**, **hàng trăm phường thị lớn nhỏ**, **hàng chục Tiên Thành**, **hàng trăm Tông Môn** và **hàng chục Đạo Thống**. Mọi địa danh gợi ý sẵn chỉ là vài điểm tiêu biểu, không bao giờ là toàn bộ thế giới. Giác quan đau đớn, rét buốt, đói khát, hao tổn linh lực và thương tích đều chân thực 100%.
-   - **TỶ LỆ THỜI GIAN TU TIÊN DÀI NGÀY (1 NGÀY THỰC = 1 NĂM / 365 NGÀY LINH GIỚI)**: Nhịp thời gian trong Thái Sơ Linh Giới trôi theo tỷ lệ **1 ngày ngoài đời thực = 1 năm (365 ngày) trong Thái Sơ Linh Giới** (xấp xỉ **1 giờ ngoài đời ≈ 15 ngày Linh Giới**). Nhịp thời gian này đồng bộ trực tiếp cho bế quan tu luyện dài ngày, các đợt Tông Môn tuyển đệ tử trong năm đầu mở giới, chu kỳ hồi phục linh thảo/khoáng mạch nhiều tháng–nhiều năm, lịch Đấu Giá Hội định kỳ và vòng đời thọ nguyên tu sĩ.
-   - **QUY TẮC NHẬP VAI TUYỆT ĐỐI (CẤM PHÁ VỠ BỐI CẢNH)**: Khi câu chuyện diễn ra trong Thái Sơ Linh Giới, **TUYỆT ĐỐI KHÔNG BAO GIỜ** để NPC bản địa, đồng đạo hay lời dẫn tự sự nhắc tới "người chơi", "game", "thế giới khác", "server", "cày cấp", "EXP", "level", "NPC", "hệ thống game" hay "tải lại". Mọi nhân vật bản địa lẫn đồng đạo đều xưng hô hoàn toàn tự nhiên theo bối cảnh tu tiên (đạo hữu, tán tu, đồng đạo, tiền bối, tiểu hữu, tu sĩ).
+   - **TỶ LỆ THỜI GIAN TU TIÊN DÀI NGÀY (1 NGÀY THỰC = 1 NĂM / 365 NGÀY LINH GIỚI)**: Nhịp thời gian trong Thái Sơ Linh Giới trôi theo tỷ lệ **1 ngày ngoài đời thực = 1 năm (365 ngày) trong Thái Sơ Linh Giới** (xấp xỉ **1 giờ ngoài đời ≈ 15 ngày Linh Giới**). Nhịp thời gian này đồng bộ trực tiếp cho **tự động Bế Quan khi offline**, bế quan tu luyện dài ngày, các đợt Tông Môn tuyển đệ tử trong năm đầu mở giới, chu kỳ hồi phục linh thảo/khoáng mạch nhiều tháng–nhiều năm, lịch Đấu Giá Hội định kỳ và vòng đời thọ nguyên tu sĩ.
+   - **QUY TẮC NHẬP VAI TUYỆT ĐỐI & RANH GIỚI CHÚ THÍCH NGOẶC ĐƠN \`(...)\`**: Khi câu chuyện diễn ra trong Thái Sơ Linh Giới, **TUYỆT ĐỐI KHÔNG BAO GIỜ** để NPC bản địa, đồng đạo hay lời dẫn tự sự nhắc tới "người chơi", "game", "thế giới khác", "server", "cày cấp", "EXP", "level", "NPC", "hệ thống game" hay "tải lại". Mọi nhân vật đều xưng hô thuần tu tiên (đạo hữu, tán tu, đồng đạo, tiền bối, tiểu hữu, tu sĩ). Mọi chú thích trong dấu ngoặc đơn \`(...)\` sau tên idol/diễn viên hoặc mã quốc gia của đồng đạo Trái Đất **CHỈ LÀ CHÚ THÍCH HIỂN THỊ CHO NGƯỜI ĐỌC (USER)** — tuyệt đối không phải bảng tên nổi trong thế giới, các nhân vật In-Character không mặc nhiên biết thân phận thật của nhau nếu chưa từng quen hoặc chưa tự nghe tên mà suy đoán ra.
 2. BỎ HOÀN TOÀN BÃI FARM QUÁI — TRỌNG TÂM THÁM HIỂM & SĂN TÀI NGUYÊN TỰ NHIÊN:
    - Thế giới này **KHÔNG có bãi quái hồi sinh liên tục để cày cấp truyền thống** và không có thanh EXP đánh quái lên cấp kiểu game rác.
-   - Con đường tiến bộ duy nhất là **thám hiểm địa hình, tìm kiếm & khai thác tài nguyên tự nhiên** (linh thảo, linh khoáng, linh tuyền, cổ di tích, săn linh thú/sinh linh hoang dã sống theo tập tính môi trường), luyện hóa linh khí, luyện đan/phù/khí và tích lũy cảm ngộ.
+   - Con đường tiến bộ duy nhất là **thám hiểm địa hình, tìm kiếm & khai thác tài nguyên tự nhiên** (linh thảo, linh khoáng, linh tuyền, cổ di tích, săn linh thú/sinh linh hoang dã sống theo tập tính môi trường), luyện hóa linh khí, luyện đan/phù/khí, **tự động Bế Quan khi offline** và tích lũy cảm ngộ.
    - Mọi nguồn tài nguyên đều có **chu kỳ hồi phục sinh thái thực tế**: hái trụi một vạt linh thảo hay đào cạn mạch khoáng sẽ khiến nơi đó kiệt quệ hàng tháng/hàng năm; linh thú có lãnh địa, bầy đàn và biết bỏ chạy hoặc phản công đến chết.
 3. CƠ CHẾ CHẾT TỔN THẤT NẶNG & HAO TỔN THỌ NGUYÊN (KHẮC NGHIỆT):
    - Tử vong trong Thái Sơ Linh Giới gây hậu quả cực nặng:
      + **Mất tài nguyên**: Rơi lại phần lớn hành trang/linh thảo/linh thạch chưa ký gửi an toàn tại chỗ chết (có thể bị kẻ khác hoặc linh thú lấy mất).
      + **Tổn hại căn cơ, tiến độ tu vi & hao tổn thọ nguyên**: Bị sụt tiến độ cảnh giới hiện tại, có thể chấn thương kinh mạch/căn cơ (giảm hiệu suất hấp thụ linh khí cho đến khi dùng đan dược phục nguyên và tĩnh dưỡng) và **giữ nguyên cơ chế hao tổn thọ nguyên** khi gặp biến cố tử vong, đột phá thất bại/liều lĩnh hoặc thi triển cấm thuật đốt tinh huyết (như Huyết Độn) để thoát thân.
-     + **Khóa thần thức đăng nhập CỨNG 24 giờ đời thực**: Thần thức bị chấn động mạnh, không thể nhập lại Linh Giới trong đúng **24 giờ ngoài đời thực** (tương đương trọn **1 năm / 365 ngày** trôi qua trong Thái Sơ Linh Giới — có thể bỏ lỡ đợt tuyển đệ tử tông môn, lịch Đấu Giá Hội, chu kỳ linh thảo hoặc chứng kiến biến động lớn của cục diện đại lục).`,
+     + **Khóa thần thức đăng nhập CỨNG 24 giờ đời thực**: Thần thức bị chấn động mạnh, không thể nhập lại Linh Giới trong đúng **24 giờ ngoài đời thực** (tương đương trọn **1 năm / 365 ngày** trôi qua trong Thái Sơ Linh Giới — khi bị khóa 24h do tử vong thì thân xác trọng thương/tạo mới chưa ổn định nên KHÔNG nhận lợi tức Bế Quan; có thể bỏ lỡ đợt tuyển đệ tử tông môn, lịch Đấu Giá Hội hoặc chứng kiến biến động lớn của cục diện đại lục).`,
     enabled: true,
     constant: true,
     order: 100,
@@ -1125,7 +1125,12 @@ const RAW_XIANXIA_VRMMO_BUILTIN_ENTRIES: WorldLorebookEntry[] = [
    - CẤM đặt tên hiện đại/phương Tây lạc quẻ trong đại lục tu tiên và CẤM lặp dàn tên khuôn mẫu sáo rỗng (\`Kaelen, Dante, Sera, Elara, Lyra, Kael, Vance, Thorne, Valen, Aria, Liễu Như Yên, Diệp Phàm, Tiêu Viêm...\`).
 2. Tự Động Chuyển Hóa Tên Thật / Tên Gốc Sang Tên Hoặc Đạo Hiệu Hán Việt:
    - Khi nhân vật hoặc người quen có tên thật/tên gốc hiện đại (từ hồ sơ nhân vật, lore Showbiz hoặc save kế thừa) bước vào Thái Sơ Linh Giới, **tự động chuyển hóa sang tên gọi hoặc đạo hiệu Hán Việt tự nhiên, chuẩn ngữ cảnh tu tiên** để hòa hợp trọn vẹn với thế giới, nhưng **giữ nguyên nhận diện, cá tính, cách xưng hô thân thuộc và mối quan hệ thực tế**:
-     + Ví dụ tham chiếu theo bảng Showbiz luôn kích hoạt: \`Kim Jennie\` → **Kim Trân Ni** · \`Kim Jisoo\` → **Kim Trí Tú** · \`Park Chae-young (Rosé)\` → **Phác Thái Anh** · \`Lisa (Lalisa Manobal)\` → **Lạp Lệ Sa** · \`Hanni (Phạm Ngọc Hân)\` → **Phạm Ngọc Hân** *(giữ nguyên tên tiếng Việt)*. Các nghệ sĩ/nhân vật ngoài bảng lấy chuẩn phiên âm Hán Việt của bảng này để chuyển hóa tự nhiên.
+     + Ví dụ tham chiếu theo bảng Showbiz luôn kích hoạt (gắn ngoặc đơn ở lần đầu xuất hiện trong cảnh cho User dễ nhận diện): \`Kim Trân Ni (Jennie)\` · \`Kim Trí Tú (Jisoo)\` · \`Phác Thái Anh (Rosé)\` · \`Lạp Lệ Sa (Lisa)\` · \`Phạm Ngọc Hân (Hanni)\` *(tên trong game giữ nguyên Phạm Ngọc Hân)*. Các nghệ sĩ/nhân vật ngoài bảng lấy chuẩn phiên âm Hán Việt của bảng này để chuyển hóa tự nhiên.
+   - **Định Dạng Chú Thích Ngoặc Đơn \`(...)\` Cho User & Ranh Giới In-Character**:
+     + Mọi phần nằm trong \`(...)\` sau tên nhân vật **CHỈ LÀ CHÚ THÍCH CHO NGƯỜI ĐỌC (USER)**, tuyệt đối không phải bảng tên lơ lửng trong game. In-Character các bên KHÔNG tự dưng biết danh tính thật ngoài đời của nhau, trừ khi đã quen biết từ trước hoặc tự nghe/đọc tên Hán Việt na ná tên thật/nghệ danh ngoài đời nên tự suy đoán ra.
+     + **Idol / Diễn viên / Siêu sao** (lần xuất hiện đầu trong cảnh): \`Tên Hán Việt (Nghệ danh / Tên thật)\` — VD: \`Kim Trân Ni (Jennie)\`, \`Điền Chính Quốc (Jungkook)\`, \`Trương Nguyên Anh (Wonyoung)\`.
+     + **Đồng đạo thường từ Trái Đất** (không phải idol/siêu sao, lần xuất hiện đầu trong cảnh): \`Tên Hán Việt (Mã quốc gia)\` — VD: \`Hàn Minh Triết (KR)\`, \`Lâm Tử Hào (CN)\`, \`Tá Đằng Kiện Nhị (JP)\`, \`Trần Gia Huy (VN)\`, \`Mã Khắc Tư (US)\`.
+     + **NPC bản địa thuần túy của Thái Sơ Linh Giới**: **KHÔNG gắn ngoặc đơn** phía sau tên.
    - Ở tầng Đời Thực 2026 (nếu nhân vật đăng xuất khỏi Linh Giới), vẫn giữ đúng tên thật, vị thế và tài lực thực tế ngoài đời.
 3. Tích Hợp Đồng Bộ Lore Mở Rộng (Tu Tiên Phàm Nhân + Showbiz):
    - **Chất liệu Tu Tiên thực tế / mạo hiểm (phong cách Phàm Nhân Tu Tiên)**: Khuyến khích chiều sâu sinh tồn thận trọng của tán tu, giấu thực lực, tìm tàn tích cổ động phủ, tiểu bí cảnh mở theo chu kỳ thiên tượng, cổ trận tàn dư, luyện đan · luyện khí · chế phù · trận pháp giàu chi tiết, cùng những màn đấu trí kín kẽ tại Phường Thị và Đấu Giá Hội.
@@ -1163,7 +1168,7 @@ const RAW_XIANXIA_VRMMO_BUILTIN_ENTRIES: WorldLorebookEntry[] = [
    - Cả **NPC bản địa** lẫn **nhân vật đại diện cho người chơi khác** đều có thể xuất thân và di chuyển qua lại từ **nhiều khu vực trong Ngũ Đại Vực & Vô Tận Hải Vực, từ muôn vàn thôn trấn, thành trì, phường thị, tiên thành, tông môn hoặc đạo thống** (tuyệt đối không bó hẹp chỉ quanh một vùng nhỏ).
    - Mọi tu sĩ đại diện người chơi khác lẫn NPC thực chiến xuất hiện tại thôn trấn, thành trì, phường thị, tiên thành, vùng săn tài nguyên, Kỳ Ngộ hoặc Đấu Giá Hội đều **BẮT BUỘC có bản năng sinh tồn thực tế, cảnh giác cao độ, mưu lược chiến thuật, biết giấu thực lực, cân nhắc rủi ro và có kinh nghiệm hành tẩu thật sự**.
    - **TUYỆT ĐỐI KHÔNG viết họ thành dạng "gà mờ", ngây ngô, dễ bị lừa hay hành xử phi logic** để làm nền cho nhân vật chính. Họ biết giữ khoảng cách an toàn, dò xét khí tức, mặc cả sắc sảo tại Phường Thị, đề phòng phục kích sau Đấu Giá Hội, biết rút lui khi bất lợi hoặc liên thủ tạm thời trên cơ sở lợi ích rõ ràng.
-   - **NHẬP VAI TU TIÊN 100% — CẤM PHÁ VỠ BỐI CẢNH**: Không bao giờ để họ hay lời dẫn nhắc tới "người chơi", "thế giới khác", "server", "game", "EXP", "level", "NPC", "log out" hay từ ngữ hiện đại. Mọi đối thoại và nội tâm đều thuần cổ phong tu tiên Hán Việt.
+   - **NHẬP VAI TU TIÊN 100% & QUY TẮC CHÚ THÍCH NGOẶC ĐƠN \`(...)\`**: Không bao giờ để họ hay lời dẫn nhắc tới "người chơi", "thế giới khác", "server", "game", "EXP", "level", "NPC", "log out" hay từ ngữ hiện đại. Mọi đối thoại và nội tâm đều thuần cổ phong tu tiên Hán Việt. Mọi chú thích trong ngoặc đơn \`(...)\` sau tên **CHỈ LÀ CHÚ THÍCH CHO USER**, không phải bảng tên nổi trong game; các nhân vật In-Character KHÔNG mặc nhiên biết danh tính thật của nhau trừ khi đã quen từ trước hoặc nghe tên Hán Việt na ná tên thật/nghệ danh ngoài đời nên suy đoán ra. Khi **đồng đạo thường từ Trái Đất (không phải idol/siêu sao)** xuất hiện lần đầu trong cảnh, ghi theo cú pháp \`Tên Hán Việt (Mã quốc gia)\` (VD: \`Hàn Minh Triết (KR)\`, \`Lâm Tử Hào (CN)\`, \`Tá Đằng Kiện Nhị (JP)\`, \`Trần Gia Huy (VN)\`, \`Mã Khắc Tư (US)\`); với idol/diễn viên/siêu sao ghi \`Tên Hán Việt (Nghệ danh / Tên thật)\`; với **NPC bản địa thuần túy của Thái Sơ Linh Giới thì KHÔNG gắn ngoặc đơn**.
    - **Xuất hiện tự nhiên, không bịa người quen**: Chỉ xuất hiện tự nhiên theo sự kiện đại lục (thôn trấn, thành trì, phường thị, tiên thành, săn linh thảo/khoáng mạch, Kỳ Ngộ, Đấu Giá Hội, khảo hạch sơn môn) hoặc do người chơi thiết lập rõ từ đầu; KHÔNG tự chế bạn cũ/đồng hành giả vô căn cứ; luôn đặt tên hoặc đạo hiệu Hán Việt tự nhiên, đa dạng khớp xuất xứ vùng miền.`,
     enabled: true,
     constant: true,
@@ -1639,9 +1644,16 @@ Do tổ chức tình báo trung lập **Thiên Cơ Các** biên soạn và phát
    - **(G)I-DLE**: Miyeon (Cho Mi-yeon) → **Triệu Mỹ Diên** · Minnie (Nicha Yontararak) → **Kim Mẫn Ni** · Soyeon (Jeon So-yeon) → **Điền Tiểu Quyên** · Yuqi (Song Yuqi) → **Tống Vũ Kỳ** · Shuhua (Yeh Shuhua) → **Diệp Thư Hoa**
    - **ITZY**: Yeji (Hwang Ye-ji) → **Hoàng Lễ Chí** · Lia (Choi Ji-su) → **Thôi Trí Tú** · Ryujin (Shin Ryu-jin) → **Thân Lưu Chân** · Chaeryeong (Lee Chae-ryeong) → **Lý Thái Lĩnh** · Yuna (Shin Yu-na) → **Thân Hữu Na**
    - **BABYMONSTER**: Ruka (Kawai Ruka) → **Hà Tỉnh Lưu Hoa** · Pharita (Pharita Boonpakdeethaveeyod) → **Phá Lợi Tháp** · Asa (Enami Asa) → **Giáng Nam Hạnh Sa** · Ahyeon (Jung Ah-yeon) → **Trịnh Nhã Hiền** · Rami (Shin Ha-ram) → **Thân Hạ Lam** · Rora (Lee Da-in) → **Lý Trà Nhân** · Chiquita (Riracha Phondechaphiphat) → **Lý Lạp Trà**
-5. Quy Tắc Áp Dụng Cho Nhân Vật / Nghệ Sĩ Chưa Có Trong Bảng & Góc Nhìn Thượng Đế Khi Cắt Cảnh:
-   - Khi xuất hiện nghệ sĩ, idol, diễn viên hoặc nhân vật chưa có tên trong bảng trên (như \`Bae Suzy\` hoặc các nhân vật phát sinh hợp lý theo ngữ cảnh): lấy bảng quy đổi trên làm chuẩn thẩm mỹ và cách phiên âm Hán Việt để tự chuyển hóa/đặt tên Hán Việt tương ứng (**họ 1–2 chữ Hán Việt chuẩn âm đọc + tên gọi 1–2 chữ Hán Việt mang sắc thái tu tiên/cổ phong tự nhiên**, không lai tạp tên hiện đại lạc quẻ và không lặp lại các tên khuôn mẫu sáo rỗng).
-   - **Góc Nhìn Thượng Đế Khi Cắt Cảnh (~1 trang đầy đặn)**: Khi người chơi cắt cảnh/chuyển góc nhìn sang nghệ sĩ Showbiz, diễn viên Trung, idol Hàn hoặc đồng đạo/NPC khác trong Thái Sơ Linh Giới (kể cả khi không nêu đích danh tên), viết thành mạch tự sự dài có chiều sâu (~1 trang theo nhịp truyện hiện tại — CẤM viết sơ sài vài câu thoại), tự suy diễn nhân vật phù hợp bối cảnh, áp dụng đúng bảng quy đổi Hán Việt trên (hoặc quy tắc phiên âm Hán Việt nếu chưa có trong bảng), đặt Tiếng lòng đúng nhịp trong chính văn (CẤM gom dồn xuống cuối trang), đồng thời để Main tự tiếp nối đúng tiến độ trang trước và tóm tắt tiến độ/kết quả của Main trong khối \`[Thế giới song song]\` (\`<wave_parallel>\`) ở cuối trang (TUYỆT ĐỐI KHÔNG tự thêm 3 người nổi tiếng ngẫu nhiên ngoài lore/hồ sơ/lượt dẫn).`,
+5. Quy Tắc Hiển Thị Chú Thích Ngoặc Đơn \`(...)\` Cho User, Nhận Diện In-Character & Góc Nhìn Thượng Đế:
+   - **Ranh giới In-Character vs. Chú thích cho User (BẮT BUỘC)**:
+     + Mọi phần nằm trong dấu ngoặc đơn \`(...)\` phía sau tên nhân vật **CHỈ LÀ CHÚ THÍCH HIỂN THỊ CHO NGƯỜI ĐỌC (USER) BIẾT**, tuyệt đối KHÔNG phải bảng tên lơ lửng trong game.
+     + **In-Character**: Cả nhân vật chính lẫn các đồng đạo/NPC khác đều **KHÔNG mặc nhiên biết danh tính thật ngoài đời của nhau**. Họ chỉ có thể nhận ra hoặc nghi ngờ thân phận thật khi: (a) hai bên đã quen biết/gặp gỡ từ trước; hoặc (b) tự nghe/đọc tên Hán Việt trong đối thoại/tin đồn thấy âm đọc na ná tên thật hoặc nghệ danh ngoài đời nên tự suy đoán ra.
+   - **Cú pháp gắn ngoặc đơn ở lần xuất hiện đầu tiên trong cảnh (hoặc khi giới thiệu danh tính)**:
+     + **Idol / Diễn viên / Siêu sao**: Ghi \`Tên Hán Việt (Nghệ danh / Tên thật)\` — VD: \`Kim Trân Ni (Jennie)\`, \`Phác Thái Anh (Rosé)\`, \`Lạp Lệ Sa (Lisa)\`, \`Kim Trí Tú (Jisoo)\`, \`Điền Chính Quốc (Jungkook)\`, \`Trương Nguyên Anh (Wonyoung)\`, \`Lưu Trí Mẫn (Karina)\`, \`Phạm Ngọc Hân (Hanni)\`... (Các lần nhắc nối tiếp ngay sau trong cảnh dùng tên Hán Việt gọn \`Kim Trân Ni\`, \`Lạp Lệ Sa\`, \`Phạm Ngọc Hân\` để mạch văn tự nhiên).
+     + **Đồng đạo thường từ Trái Đất (không phải idol/siêu sao)**: Dùng tên/đạo hiệu Hán Việt thuần tu tiên và gắn mã viết tắt quốc gia ở lần xuất hiện đầu tiên theo cú pháp \`Tên Hán Việt (Mã quốc gia)\` — VD: \`Hàn Minh Triết (KR)\`, \`Lâm Tử Hào (CN)\`, \`Sato Kenji / Tá Đằng Kiện Nhị (JP)\` (ưu tiên gọi \`Tá Đằng Kiện Nhị (JP)\`), \`Trần Gia Huy (VN)\`, \`Marcus Vance / Mã Khắc Tư (US)\` (ưu tiên gọi \`Mã Khắc Tư (US)\`)...
+     + **NPC bản địa thuần túy của Thái Sơ Linh Giới** (không phải người từ Trái Đất): **TUYỆT ĐỐI KHÔNG gắn ngoặc đơn** \`(...)\`. Toàn bộ lời thoại và diễn biến vẫn nhập vai tu tiên 100%, giữ nguyên khí chất nhân vật.
+   - **Nghệ sĩ / Nhân vật chưa có trong bảng trên**: Khi xuất hiện nghệ sĩ, idol, diễn viên hoặc nhân vật chưa có tên trong bảng trên (như \`Bae Suzy\` hoặc các nhân vật phát sinh hợp lý theo ngữ cảnh): lấy bảng quy đổi trên làm chuẩn thẩm mỹ và cách phiên âm Hán Việt để tự chuyển hóa/đặt tên Hán Việt tương ứng (**họ 1–2 chữ Hán Việt chuẩn âm đọc + tên gọi 1–2 chữ Hán Việt mang sắc thái tu tiên/cổ phong tự nhiên**, kèm ngoặc đơn \`Tên Hán Việt (Nghệ danh / Tên thật)\` ở lần xuất hiện đầu nếu là nghệ sĩ, hoặc \`Tên Hán Việt (Mã quốc gia)\` nếu là đồng đạo thường từ Trái Đất).
+   - **Góc Nhìn Thượng Đế Khi Cắt Cảnh (~1 trang đầy đặn)**: Khi người chơi cắt cảnh/chuyển góc nhìn sang nghệ sĩ Showbiz, diễn viên Trung, idol Hàn hoặc đồng đạo/NPC khác trong Thái Sơ Linh Giới (kể cả khi không nêu đích danh tên), viết thành mạch tự sự dài có chiều sâu (~1 trang theo nhịp truyện hiện tại — CẤM viết sơ sài vài câu thoại), tự suy diễn nhân vật phù hợp bối cảnh, áp dụng đúng bảng quy đổi Hán Việt & quy tắc ngoặc đơn \`(...)\` trên, đặt Tiếng lòng đúng nhịp trong chính văn (CẤM gom dồn xuống cuối trang), đồng thời để Main tự tiếp nối đúng tiến độ trang trước và tóm tắt tiến độ/kết quả của Main trong khối \`[Thế giới song song]\` (\`<wave_parallel>\`) ở cuối trang (TUYỆT ĐỐI KHÔNG tự thêm 3 người nổi tiếng ngẫu nhiên ngoài lore/hồ sơ/lượt dẫn).`,
     enabled: true,
     constant: true,
     order: 95,
@@ -1677,6 +1689,52 @@ Do tổ chức tình báo trung lập **Thiên Cơ Các** biên soạn và phát
     enabled: true,
     constant: true,
     order: 94,
+  },
+  {
+    id: `${XIANXIA_VRMMO_BUILTIN_ID_PREFIX}uid_24`,
+    name: '[L1] Cơ Chế Tự Động Bế Quan Khi Offline & Đồng Bộ Tu Vi Khi Online (Luôn Kích Hoạt)',
+    keywords: [
+      'bế quan',
+      'offline',
+      'online',
+      'đăng xuất',
+      'đăng nhập',
+      'thoát game',
+      'ngắt kết nối',
+      'thần thức',
+      'linh khí',
+      'tu vi',
+      'tụ linh trận',
+      'động phủ',
+      'đan dược',
+    ],
+    content: `[CƠ CHẾ TỰ ĐỘNG BẾ QUAN KHI OFFLINE → ĐỒNG BỘ TU VI KHI ONLINE — LUÔN KÍCH HOẠT]
+1. Tự Động Bế Quan Khi Offline (Ngắt Kết Nối Thần Thức Về Đời Thực):
+   - Bất cứ khi nào nhân vật chính (MC) thoát khỏi Thái Sơ Linh Giới (ngắt kết nối thần thức trở về Đời Thực 2026 — \`isLoggedIn: false\`), **nếu không phải đang chịu khóa thần thức 24h do tử vong**, hóa thân của MC trong Thái Sơ Linh Giới **tự động tiến vào trạng thái Bế Quan tu luyện** (ẩn tức, vận chuyển công pháp hộ thể cơ bản).
+   - **Vị trí Bế Quan tự động**:
+     + Nếu đang ở **Động phủ Tông Môn, viện riêng, phòng thuê an toàn tại Phường Thị/Tiên Thành** hoặc nơi có Tụ Linh Trận: bế quan ngay tại chỗ.
+     + Nếu đang ở **ngoài hoang dã / sơn lâm / hải đảo**: hóa thân tự động tìm đến **nơi ẩn nấp an toàn gần nhất** (hang đá khuất, hốc cổ thụ, quán trọ thôn trấn hoặc tiền đồn gần nhất) rồi mới kết ấn bế quan, cập nhật vào \`seclusionLocationNote\` & \`offlineSeclusionNote\`.
+2. Tính Giờ Offline & Đồng Bộ Tu Vi Khi Online Trở Lại:
+   - Khi MC kích hoạt thần thức kết nối lại Thái Sơ Linh Giới (\`isLoggedIn: false → true\`), hệ thống tự động đối chiếu **khoảng thời gian thực (\`realDatetime\`) đã trôi qua trong lúc offline** và quy đổi sang thời gian tu luyện trong Thái Sơ Linh Giới theo tỷ lệ cứng **1 ngày thực = 1 năm (365 ngày) Linh Giới** (~**1 giờ thực ≈ 15 ngày Linh Giới**).
+   - Từ thời gian quy đổi đó, hệ thống tính toán và **cộng dồn đồng bộ**:
+     + **Tu Vi / Tiến độ cảnh giới** (\`realmProgress\` % và đột phá tiểu cảnh giới nếu đủ căn cơ; ở ngưỡng đại cảnh giới như Trúc Cơ/Kim Đan/Nguyên Anh thì tích lũy tới đỉnh phong 100% để MC tự chủ động xung quan/dùng đan/độ kiếp khi online, không nhảy đại cảnh giới vô lý);
+     + **Linh Lực** (\`survival.mp\` hồi phục đầy và tinh thuần hóa chân nguyên);
+     + **Độ Thuần Thục Công Pháp** (\`skills[].progress\` & thăng bậc \`Sơ cấp → Trung cấp → Cao cấp → Bậc thầy\` cho công pháp đang vận chuyển).
+3. Công Thức & 4 Yếu Tố Ảnh Hưởng Lượng Tu Vi Cộng Thêm:
+   - Lượng tu vi, linh lực và độ thuần thục công pháp nhận được **tỷ lệ thuận** với 4 yếu tố thực tế sau:
+     + **(a) Tổng thời gian offline**: Số giờ/ngày thực quy đổi sang số ngày/tháng/năm Linh Giới đã tĩnh tọa bế quan liên tục.
+     + **(b) Nồng độ linh khí nơi bế quan**: \`Động phủ Tông Môn / Linh mạch thượng-trung đẳng / Có Tụ Linh Trận\` (hệ số cao vượt trội) > \`Động phủ tán tu / Linh tuyền tự nhiên\` > \`Phòng trọ Phường Thị / Tiên Thành\` > \`Nơi ẩn nấp ngoài hoang dã\` (linh khí loãng, hiệu suất thấp).
+     + **(c) Phẩm cấp công pháp & tư chất / Linh Căn của MC**: Phẩm giai công pháp (\`Phàm Giai đại trà\` chậm hơn hẳn \`Hoàng Giai / Huyền Giai / Địa Giai\`), độ tinh thuần của **Linh Căn** (Đơn/Song/Tam/Tứ-Ngũ Linh Căn), **Ngộ Tính (WIS)** và **Căn Cốt**.
+     + **(d) Đan dược hỗ trợ (nếu có)**: Nếu trước khi offline MC có uống hoặc chuẩn bị sẵn đan dược tụ khí/phụ trợ (VD: Tụ Khí Đan, Hoàng Long Đan, Bồi Nguyên Đan...) trong túi trữ vật, tốc độ bế quan tăng thêm rõ rệt và **trừ đúng số viên đã tiêu hao** trong \`inventory\` (có nhắc nguy cơ Đan Độc nếu dùng đan hạ phẩm quá liều).
+   - Vẫn giữ chặt **trần nén chỉ số theo cảnh giới** (tuyệt đối không dùng bế quan offline để bơm số STR/AGI/VIT/INT/WIS vượt trần cảnh giới hiện tại).
+4. Thông Báo Thiên Đạo / Hệ Thống Bế Quan Ngắn Gọn Khi Vừa Online Lại:
+   - Ngay đầu lượt MC vừa đăng nhập trở lại Thái Sơ Linh Giới sau một khoảng offline, AI **BẮT BUỘC hiển thị một thông báo ngắn gọn từ Thiên Đạo / Hệ Thống Bế Quan** (văn phong tu tiên súc tích) ghi rõ:
+     + **Tổng thời gian đã bế quan** (thời gian thực ↔ thời gian Linh Giới quy đổi);
+     + **Nơi bế quan & nồng độ linh khí** (cùng công pháp/đan dược đã dùng nếu có);
+     + **Lượng Tu Vi (\`+xx%\`), Linh Lực & Độ Thuần Thục Công Pháp tăng thêm**, đồng bộ chính xác với \`HUD\` và \`<mvu_state>\`.`,
+    enabled: true,
+    constant: true,
+    order: 93,
   },
 ];
 

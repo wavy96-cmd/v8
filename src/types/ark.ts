@@ -5435,6 +5435,10 @@ export interface MvuEidolonVrmmoMeta {
   activeEncounter?: string;
   /** Ghi chú tổn thất tử vong / chấn thương căn cơ (nếu có) */
   deathPenaltyNote?: string;
+  /** Trạng thái Bế Quan tự động khi offline hoặc tóm tắt đồng bộ tu vi khi online lại */
+  offlineSeclusionNote?: string;
+  /** Vị trí & nồng độ linh khí nơi nhân vật Bế Quan tự động khi offline */
+  seclusionLocationNote?: string;
 }
 
 export type WorldRulePresetId = 'slow_cultivation';

@@ -188,14 +188,14 @@ export function EidolonVrmmoMvu({
       if (meta.isLoggedIn) {
         const realTag = formatEidolonRealWorldContextTag(meta);
         onInjectAction(
-          `Tôi tìm nơi ẩn nấp kín đáo an toàn rồi tạm ngắt kết nối thần thức rời khỏi Thái Sơ Linh Giới, trở về đúng vị trí đời thực hiện tại (${realTag}).`,
+          `Tôi tìm nơi ẩn nấp hoặc động phủ an toàn rồi kích hoạt trạng thái tự động Bế Quan tu luyện trước khi tạm ngắt kết nối thần thức rời khỏi Thái Sơ Linh Giới, trở về đúng vị trí đời thực hiện tại (${realTag}).`,
         );
       } else {
         const targetSpot =
           [meta.region, meta.subLocation].filter(Boolean).join(' · ') ||
           'Vân Hoang Đại Lục';
         onInjectAction(
-          `Tôi kích hoạt thiết bị Thần Thức kết nối trở lại Thái Sơ Linh Giới dưới đạo hiệu ${meta.ign} tại ${targetSpot}.`,
+          `Tôi kích hoạt thiết bị Thần Thức kết nối trở lại Thái Sơ Linh Giới dưới đạo hiệu ${meta.ign} tại ${targetSpot}, kiểm tra thời gian bế quan offline và đồng bộ tu vi nhận được.`,
         );
       }
       onClose();
@@ -804,6 +804,13 @@ export function EidolonVrmmoMvu({
                     </div>
                   </div>
 
+                  {meta.offlineSeclusionNote && (
+                    <div className="rounded-lg border border-sky-400/25 bg-sky-500/[0.07] px-3 py-2 text-[11px] text-sky-100 whitespace-normal break-words">
+                      <strong>Bế quan tự động (Offline → Online):</strong> {meta.offlineSeclusionNote}
+                      {meta.seclusionLocationNote ? ` · Nơi bế quan: ${meta.seclusionLocationNote}` : ''}
+                    </div>
+                  )}
+
                   {meta.activeEncounter && (
                     <div className="rounded-lg border border-violet-400/35 bg-violet-500/10 px-3 py-2 text-[11px] text-violet-100 whitespace-normal break-words">
                       <strong>Kỳ ngộ đang mở:</strong> {meta.activeEncounter}
@@ -1186,10 +1193,10 @@ export function EidolonVrmmoMvu({
                           : `Tài khoản đang chịu phạt tử vong 24 giờ thực (${lockoutState.untilText}). Không thể đăng nhập Royal Road cho đến khi hết đếm ngược.`
                         : meta.isLoggedIn
                           ? isXianxia
-                            ? 'Đang ở bên trong Thái Sơ Linh Giới (1 giờ thực = 3 giờ Linh Giới). Khi thoát ra sẽ giữ nguyên vị trí đời thực & bạn đồng hành bên dưới.'
+                            ? 'Đang ở bên trong Thái Sơ Linh Giới (1 ngày thực = 1 năm Linh Giới). Khi thoát ra, hóa thân tự động Bế Quan tại động phủ/nơi an toàn và giữ nguyên vị trí đời thực bên dưới.'
                             : 'Đang kết nối bên trong Lục địa Versailles (1 giờ thực = 3 giờ game). Khi thoát game sẽ giữ nguyên vị trí đời thực & bạn đồng hành bên dưới.'
                           : isXianxia
-                            ? 'Đang ở Đời Thực 2026. Thiết bị kết nối sẵn sàng đưa thần thức trở lại Thái Sơ Linh Giới.'
+                            ? 'Đang ở Đời Thực 2026 (Hóa thân trong giới tự động Bế Quan tích lũy tu vi). Khi kết nối lại sẽ tự đối chiếu thời gian offline và đồng bộ tu vi.'
                             : 'Đang ở Đời Thực 2026. Tài khoản sẵn sàng kết nối thiết bị lặn thần kinh vào EIDOLON: Royal Road.'}
                     </p>
                   </div>
