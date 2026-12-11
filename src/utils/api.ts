@@ -1694,85 +1694,83 @@ function detectAutoStoryBeatBlock(
   ].join('\n');
 }
 
-function parseTargetLengthBounds(rawTargetLength?: string): {
-  raw: string;
-  minWords: number;
-  maxWords: number;
-} {
-  const raw = String(rawTargetLength || '').trim();
-  const nums = (raw.match(/\d{3,5}/g) || [])
-    .map((n) => Number(n))
-    .filter((n) => Number.isFinite(n));
-  return {
-    raw,
-    minWords: nums.length ? Math.min(...nums) : 0,
-    maxWords: nums.length ? Math.max(...nums) : 0,
-  };
-}
-
-function isHighLengthProseConfig(state: ArkState): boolean {
-  if (state.longProseEnabled) return true;
-  return parseTargetLengthBounds(state.context?.targetLength).maxWords >= 2500;
-}
-
-function sanitizePresetModuleForLongProse(content: string): string {
+function sanitizePresetModuleForLengthFreedom(content: string): string {
   const raw = String(content || '');
   if (!raw.trim()) return raw;
   let next = raw;
-  // Remove explicit low word-count limits (e.g. 500-1800 từ/chữ) when Trường thiên / high length is enabled
-  next = next.replace(
-    /\b(?:tối\s*đa|khoảng|chỉ\s*khoảng|dưới|tầm|giới\s*hạn|từ)?\s*(?:[3-9]\d{2}|1[.,]?\d{3}|2[.,]?000)\s*(?:[-–~đến tới]+\s*(?:[5-9]\d{2}|1[.,]?\d{3}|2[.,]?000))?\s*(?:từ|chữ|words?)\b/gi,
-    'tối thiểu 2.500–3.500 chữ chính văn',
-  );
-  // Neutralize general prose brevity / early-closing phrases while keeping XML tag structures intact
+  // Remove artificial low word-count caps (e.g. 500-1800 từ/chữ) AND rigid 2.500-3.500 floor locks
+  // so prose length scales naturally with the player's configured Response Length (maxOutputTokens).
   next = next
     .replace(
+      /\b(?:tối\s*đa|tối\s*thiểu|khoảng|chỉ\s*khoảng|dưới|tầm|giới\s*hạn|đạt|từ)?\s*(?:[3-9]\d{2}|[1-4][.,]?\d{3})\s*(?:[-–~đến tới]+\s*(?:[5-9]\d{2}|[1-4][.,]?\d{3})\+?)?\s*(?:từ|chữ|words?)\b/gi,
+      'độ dài tự nhiên tương xứng ngân sách Response Length',
+    )
+    .replace(
       /(?:viết\s*(?:thật\s*)?|bàn\s*giao\s*|trình\s*bày\s*|giữ\s*|càng\s*)?(?:ngắn\s*gọn(?:\s*,\s*súc\s*tích)?|súc\s*tích(?:\s*,\s*cô\s*đọng)?|cô\s*đọng(?:\s*,\s*ngắn\s*gọn)?)(?:\s*nhất\s*có\s*thể)?/gi,
-      'mạch lạc, có chiều sâu',
+      'mạch lạc, tự nhiên',
     )
     .replace(
       /(?:tuyệt\s*đối\s*)?(?:không|đừng|cấm|tránh)\s*(?:kéo\s*dài|viết\s*dài(?:\s*dòng)?|dài\s*dòng|viết\s*thành\s*đoạn\s*văn\s*dài)/gi,
-      'triển khai sâu sắc, thực chất',
-    )
-    .replace(
-      /(?:biểu\s*cảm[^.\n]*?)?có\s*thể\s*lược\s*bỏ/gi,
-      'gắn liền chuyển động cơ thể và vi biểu cảm tại chỗ',
+      'triển khai tự nhiên theo mạch cảnh và ngân sách phản hồi',
     );
   return next;
 }
 
-function buildLongProseThreeLayersLines(
-  isMartialOrCultivation: boolean,
-): string[] {
-  return [
-    '- BẮT BUỘC TRIỂN KHAI ĐỦ 3 LỚP TRONG CHÍNH VĂN (CHIA NHIỀU NHỊP LIỀN MẠCH, CẤM LƯỚT NHANH):',
-    isMartialOrCultivation
-      ? '  (a) Tả sâu không gian, ánh sáng, chuyển động cơ thể và vi biểu cảm: khắc họa chi tiết địa hình, khí hậu, nguồn sáng/bóng đổ, âm thanh nền, trang phục, binh khí, đường kình/linh lực, nhịp bước, hơi thở, ánh mắt và những chuyển biến vi mô trên gương mặt.'
-      : '  (a) Tả sâu không gian, ánh sáng, chuyển động cơ thể và vi biểu cảm: khắc họa rõ kiến trúc/vật dụng, ánh sáng/bóng đổ, nhiệt độ, mùi vị, âm thanh nền, trang phục, thao tác bàn tay, dáng đứng/ngồi, hơi thở, ánh mắt và vi biểu cảm thay đổi theo từng kích thích.',
-    '  (b) Hội thoại nhiều nhịp qua lại kèm phản ứng tâm lý xen kẽ: triển khai đối đáp trực tiếp có trọng lượng, có ngắt nghỉ, thăm dò, đáp trả nhiều lượt kết hợp suy nghĩ nội tâm xen giữa từng câu thoại — TUYỆT ĐỐI KHÔNG tóm tắt cuộc nói chuyện (cấm gộp kiểu "hai người trao đổi một hồi rồi đồng ý").',
-    '  (c) Diễn biến tiếp nối mở ra tình huống mới: giữ cảnh vận động liên tục theo nhân quả, từng bước đẩy sự việc sang tình tiết/nút thắt mới đang mở ra — TUYỆT ĐỐI KHÔNG kết thúc cảnh vội vàng, không tua nhanh thời gian hay khép lượt sớm.',
-  ];
-}
+function buildProportionalResponseLengthRule(
+  responseLengthTokens: number,
+  options?: {
+    isMartialOrCultivation?: boolean;
+    entitiesNote?: string;
+    compact?: boolean;
+  },
+): string {
+  const tokens =
+    typeof responseLengthTokens === 'number' &&
+    Number.isFinite(responseLengthTokens) &&
+    responseLengthTokens > 0
+      ? Math.round(responseLengthTokens)
+      : 0;
+  const isLow = tokens > 0 && tokens <= 3072;
+  const isHigh = tokens === 0 || tokens > 7600;
+  const budgetLabel =
+    tokens > 0 ? `${tokens.toLocaleString('en-US')} tokens` : 'mở rộng';
 
-function buildTailLongProseLockBlock(options: {
-  isLongProseMode: boolean;
-  isMartialOrCultivation: boolean;
-  minWords: number;
-  maxWords: number;
-}): string {
-  const { isLongProseMode, isMartialOrCultivation, minWords, maxWords } =
-    options;
-  const floorLabel = `${minWords.toLocaleString('vi-VN')}–${Math.max(minWords + 1000, Math.min(3500, maxWords)).toLocaleString('vi-VN')}`;
-  const targetLabel = isLongProseMode
-    ? `${minWords.toLocaleString('vi-VN')}–${Math.max(3500, maxWords).toLocaleString('vi-VN')}`
-    : floorLabel;
-  return [
-    '[CHỈ THỊ KHÓA ĐỘ DÀI TRƯỜNG THIÊN CUỐI MẢNG MESSAGES — BẮT BUỘC TRƯỚC KHI TRẢ LỜI]',
-    `1. KHÓA SÀN ĐỘ DÀI CHÍNH VĂN (TỐI THIỂU ${targetLabel} CHỮ TIẾNG VIỆT): Phần CHÍNH VĂN TỰ SỰ HIỂN THỊ ở lượt này BẮT BUỘC phải đạt tối thiểu ${floorLabel} chữ tiếng Việt (mục tiêu chuẩn ${targetLabel} chữ; TUYỆT ĐỐI KHÔNG tính các thẻ <lk_cot>, <lk_mind>, <wave_mind>, <lk_parallel>, <wave_parallel>, <UpdateVariable>, <mvu_state>, <lk_choices>, <visual_memory>, <story_image_prompts> vào số chữ). Mọi quy tắc đòi viết tóm lược, cắt giảm dung lượng hay giới hạn mức chữ thấp ở các phần trước đều BỊ GHI ĐÈ HOÀN TOÀN.`,
-    `2. CẤM BẮT CHƯỚC ĐỘ DÀI NGẮN CỦA CÁC LƯỢT TRƯỚC TRONG LỊCH SỬ: Cho dù các lượt assistant trước đó trong Chat History (hoặc các đoạn rút gọn [...]) dài hay ngắn dưới ngưỡng này, TUYỆT ĐỐI CẤM bắt chước hay thu ngắn theo độ dài cũ — lượt này phải viết mới trọn vẹn đạt đủ tối thiểu ${floorLabel} chữ chính văn.`,
-    ...buildLongProseThreeLayersLines(isMartialOrCultivation),
-    `3. CẤM KHÉP CẢNH SỚM: Chỉ được phép kết lượt và mở thẻ <lk_choices> / <UpdateVariable> / <mvu_state> SAU KHI phần chính văn tự sự đã vượt mốc tối thiểu ${floorLabel} chữ.`,
-  ].join('\n');
+  if (options?.compact) {
+    if (isLow) {
+      return `4. ĐỘ DÀI TỶ LỆ THUẬN VỚI RESPONSE LENGTH (${budgetLabel}): Người chơi đang đặt mức Response Length gọn nhẹ — viết cô đọng, giàu hành động, giữ nhịp nhanh gọn và khép lượt trọn vẹn với bảng HUD (nếu có) + khối [Thế giới song song] (2–4 gạch đầu dòng súc tích) đúng ngân sách mà không bị cắt ngang.`;
+    }
+    if (isHigh) {
+      return `4. ĐỘ DÀI TỰ DO TỶ LỆ THUẬN VỚI RESPONSE LENGTH (${budgetLabel}): Không khóa cứng số chữ, nhưng ngân sách đầu ra đang rất rộng — hãy thoải mái triển khai sâu không gian, miêu tả chi tiết, đối thoại nhiều nhịp qua lại và diễn biến nội tâm/hành động tương xứng ngân sách này, TUYỆT ĐỐI KHÔNG tự cắt ngắn hay vội khép cảnh quanh ~1.500–1.600 chữ khi mạch cảnh vẫn còn đất diễn (và không lặp ý sáo rỗng).`;
+    }
+    return `4. ĐỘ DÀI TỰ NHIÊN THEO RESPONSE LENGTH (${budgetLabel}): Triển khai mạch truyện cân đối với ngân sách Response Length người chơi đã chọn — đủ không gian, đối thoại và diễn biến hợp lý, không ép ngắn quá mức cũng không kéo lê lặp ý.`;
+  }
+
+  const lines: string[] = [
+    `[ĐỘ DÀI CHÍNH VĂN TỰ DO THEO NGÂN SÁCH RESPONSE LENGTH (${budgetLabel}) — KHÔNG ÉP MỐC CHỮ CỨNG]`,
+  ];
+  if (isLow) {
+    lines.push(
+      `1. NHỊP GỌN NHẸ TƯƠNG XỨNG ${budgetLabel}: Người chơi đang kéo thanh trượt Response Length ở mức thấp — giữ nhịp văn súc tích, bám thẳng trọng tâm hành động và đối thoại chính, tránh lê thê để đủ chỗ hoàn tất trọn vẹn chính văn + HUD (nếu có) + khối [Thế giới song song].`,
+    );
+  } else if (isHigh) {
+    lines.push(
+      `1. TỰ DO MỞ RỘNG CHIỀU SÂU THEO ${budgetLabel} (KHÔNG TỰ CẮT NGẮN Ở ~1.600 CHỮ): Không khóa cứng mốc chữ tối thiểu/tối đa, nhưng người chơi đã chủ động mở ngân sách Response Length lên mức cao (${budgetLabel}). Hãy thoải mái triển khai sâu sắc cảnh trí, chuyển động cơ thể/vi biểu cảm, đối thoại nhiều nhịp qua lại xen tâm lý và diễn biến nối tiếp tự nhiên theo đúng tỷ lệ ngân sách — TUYỆT ĐỐI KHÔNG tự bóp ngắn hay kết thúc cảnh sớm quanh ~1.500–1.600 chữ vì thói quen.`,
+      options?.isMartialOrCultivation
+        ? '2. CHẤT LIỆU TẢ SÂU TỰ NHIÊN: Khắc họa rõ địa hình, linh khí/khí tức, đường kình, động cơ và đối đáp nhiều lượt thực chất theo Lorebook (không lặp ý sáo rỗng chỉ để kéo chữ).'
+        : '2. CHẤT LIỆU TẢ SÂU TỰ NHIÊN: Khắc họa rõ không gian, ánh sáng/âm thanh, thao tác cơ thể, đối thoại nhiều lượt có trọng lượng kèm tâm lý xen kẽ (không tóm tắt gộp cuộc trò chuyện, không lặp ý sáo rỗng).',
+    );
+  } else {
+    lines.push(
+      `1. CÂN ĐỐI TỰ NHIÊN THEO ${budgetLabel}: Triển khai chính văn tỷ lệ thuận với mức Response Length (${budgetLabel}) người chơi đặt — kết hợp hài hòa giữa miêu tả bối cảnh, đối thoại nhiều nhịp tự nhiên và diễn biến hợp lý, không gò ép viết quá cụt cũng không kéo dãn lê thê.`,
+    );
+  }
+  lines.push(
+    '• Lưu ý kết lượt: Luôn hoàn tất chính văn trước rồi mới xuất bảng HUD trạng thái (nếu chế độ có HUD), tiếp ngay sau HUD là khối [Thế giới song song] (2–4 gạch đầu dòng súc tích), và cuối cùng mới tới thẻ hệ thống (<mvu_state> / <UpdateVariable> / <lk_choices>).',
+  );
+  if (options?.entitiesNote) {
+    lines.push(`Ghi chú thực thể & bối cảnh: ${options.entitiesNote}`);
+  }
+  return lines.join('\n');
 }
 
 export function estimateTextTokens(text: string): number {
@@ -1828,14 +1826,9 @@ export function buildMessagesPayload(
   }> = [];
   const activeComp = getStoryBoundCompanionFromState(state);
   const mainSwitchCtx = resolveActiveMainSwitchContext(state, turnIndex);
-  const isLongProseMode = Boolean(state.longProseEnabled);
-  const parsedTargetLen = parseTargetLengthBounds(state.context?.targetLength);
-  const maxRequestedWords = parsedTargetLen.maxWords;
-  const isHighLengthMode = isLongProseMode || maxRequestedWords >= 2500;
-  const resolvedMinWords = 2500;
-  const resolvedMaxWords = isLongProseMode
-    ? Math.max(3500, Math.min(4000, maxRequestedWords >= 3500 ? maxRequestedWords : 3500))
-    : Math.max(3000, Math.min(4000, maxRequestedWords >= 3000 ? maxRequestedWords : 3500));
+  const responseLengthTokens = resolveEffectiveResponseLength(state.config);
+  const isExpandedResponseBudget =
+    responseLengthTokens === 0 || responseLengthTokens >= 7600;
   const formerMainKeySet = new Set(
     mainSwitchCtx.formerMainNames
       .map((n) => normalizeCharacterKey(n))
@@ -3229,11 +3222,11 @@ export function buildMessagesPayload(
           ? Math.max(
               8_000,
               Math.min(
-                isHighLengthMode ? 56_000 : 38_000,
+                isExpandedResponseBudget ? 56_000 : 38_000,
                 Math.floor(contextBudgetTokens * 0.45 * 3.2),
               ),
             )
-          : isHighLengthMode
+          : isExpandedResponseBudget
             ? 48_000
             : 32_000;
       const OLDER_HISTORY_CHAR_BUDGET = contextScaledOlderCap;
@@ -3241,9 +3234,9 @@ export function buildMessagesPayload(
         olderTurnCount > 0 && olderTurnsTotalChars > OLDER_HISTORY_CHAR_BUDGET;
       const perOlderAssistantCap = shouldBudgetOlderTurns
         ? Math.max(
-            isHighLengthMode ? 2000 : 1200,
+            isExpandedResponseBudget ? 2000 : 1200,
             Math.min(
-              isHighLengthMode ? 4200 : 2800,
+              isExpandedResponseBudget ? 4200 : 2800,
               Math.floor(OLDER_HISTORY_CHAR_BUDGET / olderTurnCount),
             ),
           )
@@ -3294,11 +3287,14 @@ export function buildMessagesPayload(
           msgs.push({ role: 'assistant', content: assistantContent });
         }
       }
-      if (isHighLengthMode && turnIndex > start) {
+      if (isExpandedResponseBudget && turnIndex > start) {
+        const budgetLabel =
+          responseLengthTokens > 0
+            ? `${responseLengthTokens.toLocaleString('en-US')} tokens`
+            : 'mở rộng';
         msgs.push({
           role: 'system',
-          content:
-            '[KHÓA CHỐNG BẮT CHƯỚC ĐỘ DÀI LỊCH SỬ]: Các lượt trợ lý trong lịch sử phía trên (kể cả những lượt viết ít chữ hoặc đã được rút gọn [...]) CHỈ để giữ mạch cốt truyện và tính cách — TUYỆT ĐỐI CẤM bắt chước độ dài ngắn của các lượt cũ. Lượt mới này BẮT BUỘC phải đạt tối thiểu 2.500–3.500 chữ phần chính văn tự sự hiển thị.',
+          content: `[NHỊP ĐỘ DÀI THEO RESPONSE LENGTH (${budgetLabel})]: Các lượt trợ lý trong lịch sử phía trên chỉ để giữ mạch cốt truyện và tính cách — không tự động thu ngắn lượt mới theo độ dài các lượt cũ; hãy tự nhiên triển khai chiều sâu, đối thoại và miêu tả tương xứng trọn vẹn với ngân sách Response Length (${budgetLabel}) mà người chơi đang đặt.`,
         });
       }
     } else if (m.content && m.content.trim()) {
@@ -3317,9 +3313,7 @@ export function buildMessagesPayload(
       }
       msgs.push({
         role: 'system',
-        content: isHighLengthMode
-          ? sanitizePresetModuleForLongProse(rawModuleContent)
-          : rawModuleContent,
+        content: sanitizePresetModuleForLengthFreedom(rawModuleContent),
       });
     }
   }
@@ -3388,9 +3382,7 @@ export function buildMessagesPayload(
       const rawFallback = fallbackMod.content.trim();
       msgs.push({
         role: 'system',
-        content: isHighLengthMode
-          ? sanitizePresetModuleForLongProse(rawFallback)
-          : rawFallback,
+        content: sanitizePresetModuleForLengthFreedom(rawFallback),
       });
     }
   }
@@ -3454,39 +3446,10 @@ export function buildMessagesPayload(
     mvuForPacing.eligible &&
     (mvuForPacing.flavor === 'wuxia' || mvuForPacing.flavor === 'xianxia');
 
-  const rawTargetLength = parsedTargetLen.raw;
-
-  const pacingLines = isHighLengthMode
-    ? [
-        `[CHẾ ĐỘ TRƯỜNG THIÊN — KHÓA CỨNG TỐI THIỂU ${resolvedMinWords.toLocaleString('vi-VN')}–${resolvedMaxWords.toLocaleString('vi-VN')} CHỮ CHÍNH VĂN (CẤM KHÉP CẢNH SỚM & CẤM BẮT CHƯỚC LƯỢT CŨ)]`,
-        `1. CHẠM MỐC TỐI THIỂU ${resolvedMinWords.toLocaleString('vi-VN')}–${resolvedMaxWords.toLocaleString('vi-VN')} CHỮ CHÍNH VĂN HIỂN THỊ MỚI ĐƯỢC KHÉP LƯỢT: Phần CHÍNH VĂN TỰ SỰ HIỂN THỊ mỗi lượt BẮT BUỘC phải đạt trọn vẹn tối thiểu 2.500–3.500 chữ tiếng Việt (mục tiêu chuẩn 3.000–3.500+ chữ; KHÔNG tính <lk_cot>, <lk_mind>, <wave_mind>, <lk_parallel>, <wave_parallel>, <UpdateVariable>, <mvu_state>, <lk_choices>, <visual_memory> hay <story_image_prompts>). Vô hiệu hóa hoàn toàn mọi giới hạn dung lượng thấp ở các mô-đun trước.`,
-        '2. CẤM BẮT CHƯỚC ĐỘ DÀI NGẮN CỦA CÁC LƯỢT HỘI THOẠI TRƯỚC TRONG LỊCH SỬ: Bất kể các lượt trước dài hay ngắn, TUYỆT ĐỐI KHÔNG lấy độ dài lịch sử làm mẫu. Bám chặt khung cảnh hiện tại, CẤM tua nhanh thời gian ("một lát sau", "chẳng bao lâu", "buổi gặp nhanh chóng kết thúc") và CẤM chuyển sang địa điểm mới khi các nhịp cảm xúc và đối thoại chưa triển khai sâu.',
-        '3. CHIA NHỊP TRIỂN KHAI ĐỦ 3 LỚP BẮT BUỘC (3–5 PHÂN ĐOẠN LIỀN MẠCH, MỖI PHÂN ĐOẠN ~700–1.000 CHỮ):',
-        ...buildLongProseThreeLayersLines(isMartialOrCultivation).slice(1),
-        isMartialOrCultivation
-          ? '4. CHIỀU SÂU VÕ HỌC / TU TIÊN & VĂN PHONG: Khi giao đấu hoặc vận công, khắc họa đủ Thực – Hư – Giá – Nộ, đường kình, khí tức nội công/linh lực và chất liệu Lorebook đang kích hoạt; viết giàu sức nặng văn học thực chất (tránh lặp lại sáo rỗng cùng một ý) rồi mới mở <lk_choices> và khối biến ở cuối lượt.'
-          : '4. CHẤT LƯỢNG VĂN PHONG & KẾT LƯỢT: Viết giàu nhịp văn học, chân thực, có sức nặng và bám chất liệu Lorebook đang kích hoạt (tránh lặp lại sáo rỗng cùng một ý); chỉ khi chính văn tự sự đã vượt mốc tối thiểu 2.500–3.500 chữ và mở đúng tình huống tiếp nối mới xuất <lk_choices> và khối cập nhật biến ở cuối lượt.',
-        state.context?.entitiesNote
-          ? `Ghi chú thực thể & bối cảnh: ${state.context.entitiesNote}`
-          : '',
-      ]
-        .filter(Boolean)
-        .join('\n')
-    : [
-        '[CHẾ ĐỘ ĐỘ DÀI CHÍNH VĂN: CHUẨN CHI TIẾT (2.500 – 3.500 CHỮ)]',
-        `Mục tiêu độ dài phần CHÍNH VĂN HIỂN THỊ: ${
-          rawTargetLength && maxRequestedWords >= 2500
-            ? rawTargetLength
-            : '2.500 – 3.500 chữ'
-        } (KHÔNG tính <lk_cot>, <lk_mind>, <wave_mind>, <lk_parallel>, <wave_parallel>, <UpdateVariable>, <mvu_state> hay <lk_choices>).`,
-        'Triển khai đủ 3 lớp: tả sâu không gian/ánh sáng/cử chỉ cơ thể/vi biểu cảm; hội thoại nhiều nhịp qua lại kèm tâm lý xen kẽ (không tóm tắt); diễn biến tiếp nối mở tình huống mới, không kết thúc cảnh vội vàng.',
-        'Giữ văn phong mượt, liền mạch và hoàn tất trọn vẹn chính văn rồi mới xuất đầy đủ thẻ đóng ở cuối lượt.',
-        state.context?.entitiesNote
-          ? `Ghi chú thực thể & bối cảnh: ${state.context.entitiesNote}`
-          : '',
-      ]
-        .filter(Boolean)
-        .join('\n');
+  const pacingLines = buildProportionalResponseLengthRule(responseLengthTokens, {
+    isMartialOrCultivation,
+    entitiesNote: state.context?.entitiesNote,
+  });
   if (pacingLines) {
     msgs.push({ role: 'system', content: pacingLines });
   }
@@ -3878,18 +3841,17 @@ export function buildMessagesPayload(
     msgs.push({ role: 'system', content: directMcOverrideBlock });
   }
 
-  // Mandatory anti-English-CoT, rich prose length (2,500–3,500+ words) & immediate prose directive
+  // Mandatory anti-English-CoT, Response Length-proportional pacing & end-of-turn output order
   msgs.push({
     role: 'system',
     content: [
-      '[CHỈ THỊ BẮT BUỘC VỀ NHỊP XUẤT CHỮ, ĐỘ DÀI & NGÔN NGỮ]',
+      '[CHỈ THỊ BẮT BUỘC VỀ NHỊP XUẤT CHỮ, ĐỘ DÀI THEO RESPONSE LENGTH & THỨ TỰ CUỐI LƯỢT]',
       '1. Bắt đầu viết CHÍNH VĂN NGAY LẬP TỨC bằng tiếng Việt tự nhiên (KHÔNG mở đầu bằng khối gom Tiếng lòng hay tóm tắt dàn ý).',
       '2. TUYỆT ĐỐI KHÔNG tự độc thoại, lập dàn ý, suy nghĩ hay phân tích bối cảnh bằng tiếng Anh (cấm hoàn toàn mọi đoạn meta tiếng Anh như "Thinking Process", "Examining the World", "Let\'s plan...", "Stage 1...", "Drafting..."). (Lưu ý: Nếu [QUY TẮC RIÊNG] của người chơi yêu cầu hội thoại, lời bài hát/lyric hoặc tương tác bằng tiếng Anh TRONG chính văn thì BẮT BUỘC tuân thủ quy tắc đó).',
       '3. ĐẶT ĐÚNG VỊ TRÍ TIẾNG LÒNG: Khi dùng thẻ <wave_mind>...</wave_mind> (hoặc đoạn ngắn *in nghiêng* khi ở chế độ hòa vào chính văn), mỗi nhịp chỉ gói gọn đúng 2–4 câu tiếng lòng bằng tiếng Việt và BẮT BUỘC đặt xen kẽ ngay tại ĐÚNG câu thoại, hành động hoặc khoảnh khắc cảm xúc tương ứng bên trong thân bài chính văn — TUYỆT ĐỐI CẤM gom dồn toàn bộ Tiếng lòng vào đầu trang hay cuối trang.',
-      isHighLengthMode
-        ? `4. KHÓA SÀN TRƯỜNG THIÊN (TỐI THIỂU 2.500–3.500 CHỮ CHÍNH VĂN HIỂN THỊ): BẮT BUỘC phần chính văn tự sự đạt tối thiểu 2.500–3.500 chữ (mục tiêu chuẩn ${resolvedMinWords.toLocaleString('vi-VN')}–${resolvedMaxWords.toLocaleString('vi-VN')} chữ; KHÔNG tính <lk_cot>, <lk_mind>, <wave_mind>, <lk_parallel>, <wave_parallel>, <UpdateVariable>, <mvu_state> hay <lk_choices>). Cấm bắt chước độ dài các lượt trước, cấm khép cảnh sớm, phải triển khai đủ 3 lớp (tả sâu không gian/ánh sáng/chuyển động/vi biểu cảm; hội thoại nhiều nhịp kèm tâm lý xen kẽ không tóm tắt; diễn biến tiếp nối mở tình huống mới). Riêng khối biến cuối lượt (<UpdateVariable> / <mvu_state>) chỉ xuất đúng các trường thay đổi sau khi chính văn đã đủ dung lượng.`
-        : '4. ĐỘ DÀI CHÍNH VĂN CHUẨN CHI TIẾT (2.500 – 3.500 CHỮ): Viết chính văn tự sự đạt 2.500 – 3.500 chữ mỗi lượt (không tính thẻ hệ thống) — triển khai đủ 3 lớp tả sâu không gian/ánh sáng/chuyển động/vi biểu cảm, hội thoại nhiều nhịp kèm tâm lý xen kẽ (không tóm tắt) và diễn biến mở tình huống mới; khối biến cuối lượt (<UpdateVariable> / <mvu_state>) chỉ ghi đúng các trường thay đổi.',
+      buildProportionalResponseLengthRule(responseLengthTokens, { compact: true }),
       '5. TUYỆT ĐỐI KHÔNG bọc chính văn hay bất kỳ bảng trạng thái/HUD cuối lượt nào bằng ```markdown, ```text, ```md hay cặp dấu ``` — xuất trực tiếp từng dòng văn bản thuần.',
+      '6. THỨ TỰ CUỐI MỖI LƯỢT & KHÔI PHỤC [Thế giới song song] NGAY SAU HUD: Sau khi hoàn tất chính văn → (a) cập nhật đủ bảng HUD trạng thái nếu chế độ có HUD → (b) NGAY SAU bảng HUD trạng thái, BẮT BUỘC xuất khối độc lập `[Thế giới song song]` (2–4 gạch đầu dòng súc tích về diễn biến bên ngoài / đồng đạo / sự kiện song song với MC, có thể đặt tiêu đề `[Thế giới song song]` hoặc bọc trong `<wave_parallel>...</wave_parallel>` nhưng TUYỆT ĐỐI tách riêng ngoài bảng HUD) → (c) xuất thẻ biến `<mvu_state>` / `<UpdateVariable>` (nếu dùng) và `<lk_choices>`.',
     ].join('\n'),
   });
 
@@ -4040,7 +4002,7 @@ export function buildMessagesPayload(
       content: [
         '[ĐỊNH DẠNG KHỐI <UpdateVariable> CUỐI LƯỢT — CHỈ XUẤT BIẾN THAY ĐỔI]',
         'Khi xuất khối <UpdateVariable> ở vị trí CUỐI CÙNG của lượt (ngay sau </lk_choices> và sau khi đã hoàn tất trọn vẹn chính văn):',
-        '1. CHỈ XUẤT JSON / <JSONPatch> HỢP LỆ CHO ĐÚNG CÁC TRƯỜNG THAY ĐỔI: Không lặp lại các trường giữ nguyên, không viết <Analysis> thừa bên trong thẻ biến; riêng phần chính văn tự sự phía trước vẫn phải viết đủ dung lượng mục tiêu không được rút bớt.',
+        '1. CHỈ XUẤT JSON / <JSONPatch> HỢP LỆ CHO ĐÚNG CÁC TRƯỜNG THAY ĐỔI: Không lặp lại các trường giữ nguyên, không viết <Analysis> thừa bên trong thẻ biến; phần chính văn tự sự phía trước triển khai tự nhiên tương xứng ngân sách Response Length.',
         '2. ĐÓNG THẺ VÀ DỪNG NGAY: Ngay khi đóng thẻ </UpdateVariable>, kết thúc hồi đáp lập tức — tuyệt đối không viết thêm bất kỳ ký tự, bình luận hay thẻ nào phía sau </UpdateVariable>.',
       ].join('\n'),
     });
@@ -4082,7 +4044,7 @@ export function buildMessagesPayload(
                 '- KHÔNG BÃI FARM QUÁI: Tuyệt đối không tạo bãi quái spawn cày cấp; tập trung thám hiểm, săn linh thảo/linh khoáng/linh thú tự nhiên có chu kỳ hồi phục sinh thái, Kỳ Ngộ bằng chữ phân nhánh có rủi ro thật và Đấu Giá Hội định kỳ (kèm rủi ro bị nhòm ngó/tranh đoạt ngoài khu an toàn).',
                 '- KHỞI ĐẦU CHƯA VÀO TÔNG MÔN & TỬ VONG TỔN THẤT NẶNG: Giữ đúng thân phận Tán Tu cho đến khi đạt điều kiện thực tế vào Tông Môn; tử vong rơi phần lớn tài nguyên, tổn căn cơ/tiến độ và khóa thần thức 24h thực.',
                 '- NHẬP VAI TU TIÊN 100% & KHÔNG SPAWN RANDOM BẠN CŨ: CẤM để NPC hay lời dẫn trong Linh Giới nhắc tới "người chơi", "game", "server", "thế giới khác", "level", "EXP", "cày cấp" hay "NPC". CẤM tự bịa bạn cũ/đồng hành giả không có trong hồ sơ/lorebook/lượt dẫn và CẤM dùng tên khuôn mẫu (`Kaelen, Dante, Sera, Elara, Lyra...`).',
-                '- XUẤT ĐỦ BẢNG HUD VĂN BẢN THUẦN `⛰️ [THÁI SƠ LINH GIỚI · TU TIÊN VRMMO HUD]` (KHÔNG BACKTICK) KÈM `<mvu_state>` ĐỒNG BỘ 1-1.',
+                '- XUẤT ĐỦ BẢNG HUD VĂN BẢN THUẦN `⛰️ [THÁI SƠ LINH GIỚI · TU TIÊN VRMMO HUD]` (KHÔNG BACKTICK), NGAY SAU ĐÓ XUẤT KHỐI ĐỘC LẬP `[Thế giới song song]` (2–4 GẠCH ĐẦU DÒNG SÚC TÍCH VỀ ĐỒNG ĐẠO/SỰ KIỆN BÊN NGOÀI) RỒI MỚI ĐẾN `<mvu_state>` ĐỒNG BỘ 1-1.',
               ].join('\n')
             : '',
           isEidolonMode
@@ -4097,7 +4059,7 @@ export function buildMessagesPayload(
                 '- KHÓA THỰC THỂ HỢP NHẤT (1 NGƯỜI = 1 BẢN GHI) & KHÓA NGHỀ/GIỚI TÍNH: Tên Thật và Nickname (IGN) của cùng một nhân vật là CÙNG MỘT NGƯỜI (`Tên Thật [IGN: Nickname]` trong `worldState.lockedEntities`) — CẤM tách thành 2 người, CẤM đẩy IGN sang làng khác với Tên Thật, CẤM đổi giới tính hoặc nghề nghiệp/vai trò (`role`) đã lưu qua các chương; không nhét ghi chú trong ngoặc trạng thái vào `name`.',
                 '- HUD VĂN BẢN THUẦN KHÔNG BACKTICK (`): Xuất đủ dòng `📊 Chỉ số & Ẩn:` (kèm `🎯 Điểm tự do: X`), `🗡️ Vũ khí:` và `🛡️ Trang phục & Phụ kiện:` theo 6 ô trang bị; TUYỆT ĐỐI KHÔNG dùng dấu backtick (`) bọc quanh bất kỳ con số hay chỉ số nào trong HUD.',
                 '- QUY TẮC NICKNAME (IGN) TỰ DO THEO LOREBOOK & XÓA BỎ LUẬT ẨN DANH: Khi vào game VRMMO, người chơi và từng nhân vật/NPC tự đặt Nickname (IGN) riêng khớp với tính cách, sở thích, xuất thân, quốc tịch và lorebook riêng của chính họ trong game toàn cầu EIDOLON: Royal Road — KHÔNG gán danh sách tên mẫu cố định và TUYỆT ĐỐI KHÔNG tự bịa nickname thuần Việt cho nhân vật người nước ngoài (trừ khi là người Việt hoặc người chơi tự nhập). ĐÃ BỎ HOÀN TOÀN luật ẩn danh giấu danh tính: bạn bè quen biết ngoài đời và đồng đội biết rõ Tên Thật lẫn IGN của nhau ngay khi vào game, trò chuyện tự nhiên trong nhóm chat chung lẫn trong game — CẤM tự bày trò giấu tên hay chia tách tổ đội.',
-                '- KHÔI PHỤC [Thế giới song song] (<wave_parallel>) NHƯ CŨ: Chỉ cập nhật đồng thời gian các nhân vật có căn cứ từ lorebook, hồ sơ, save kế thừa hoặc mạch truyện hiện tại (và tóm tắt ngắn gọn tiến độ Main nếu chính văn đang cắt cảnh sang góc nhìn khác) — TUYỆT ĐỐI KHÔNG tự thêm hay ép thành danh sách 3/5 người nổi tiếng ngẫu nhiên ngoài lore/hồ sơ/lượt dẫn, và cô lập hoàn toàn khỏi `partyAndRelationships` / `worldState.lockedEntities`.',
+                '- BẮT BUỘC XUẤT KHỐI `[Thế giới song song]` NGAY SAU BẢNG HUD: Sau khi cập nhật xong bảng HUD trạng thái ở cuối lượt, xuất riêng khối `[Thế giới song song]` (2–4 gạch đầu dòng súc tích về diễn biến bên ngoài / đồng đạo / sự kiện song song có căn cứ từ lorebook, hồ sơ, save kế thừa hoặc mạch truyện hiện tại; kèm tóm tắt ngắn gọn tiến độ Main nếu chính văn đang cắt cảnh sang góc nhìn khác) — KHÔNG nhét vào bên trong bảng HUD, TUYỆT ĐỐI KHÔNG tự bịa 3/5 người nổi tiếng ngẫu nhiên và cô lập hoàn toàn khỏi `partyAndRelationships` / `worldState.lockedEntities`.',
               ]
                 .filter(Boolean)
                 .join('\n')
@@ -4131,34 +4093,21 @@ export function buildMessagesPayload(
     });
   }
 
-  // Bottom Trường thiên hard-lock right before Stranger-NPC & 4-Bar Lyric Lock
-  if (isHighLengthMode) {
-    msgs.push({
-      role: 'system',
-      content: [
-        '[KHÓA CỨNG CUỐI SYSTEM PROMPT — CHẾ ĐỘ TRƯỜNG THIÊN TỐI THIỂU 2.500–3.500 CHỮ]',
-        `- CHƯA CHẠM ĐỦ TỐI THIỂU 2.500–3.500 CHỮ CHÍNH VĂN HIỂN THỊ (không tính <lk_cot>, <lk_mind>, <wave_mind>, <lk_parallel>, <wave_parallel>, <UpdateVariable>, <mvu_state>) THÌ TUYỆT ĐỐI CHƯA ĐƯỢC KHÉP CẢNH VÀ CHƯA ĐƯỢC MỞ <lk_choices> / <UpdateVariable> / <mvu_state>. Mục tiêu chuẩn: ${resolvedMinWords.toLocaleString('vi-VN')}–${resolvedMaxWords.toLocaleString('vi-VN')} chữ chính văn thực chất.`,
-        '- CẤM BẮT CHƯỚC ĐỘ DÀI NGẮN CỦA CÁC LƯỢT TRƯỚC TRONG LỊCH SỬ & CẤM RÚT GỌN: Dù các lượt cũ trước đó dài hay ngắn, TUYỆT ĐỐI KHÔNG bắt chước hay thu ngắn theo; bám chặt từng khoảnh khắc, không tua nhanh thời gian, không tóm tắt đối thoại và không kết thúc cảnh vội vàng.',
-        ...buildLongProseThreeLayersLines(isMartialOrCultivation),
-      ].join('\n'),
-    });
-  }
-
-  // Bottom high-priority God's-Eye POV Cutaway, Inline Tiếng Lòng & Restored Parallel World Hard Lock
+  // Bottom high-priority God's-Eye POV Cutaway, Inline Tiếng Lòng & Restored [Thế giới song song] After HUD
   msgs.push({
     role: 'system',
     content: [
       isSceneCutOrSeparatePovPrompt
         ? '[KHÓA CỨNG TỐI THƯỢNG — GÓC NHÌN THƯỢNG ĐẾ KHI CẮT CẢNH, ĐẶT ĐÚNG TIẾNG LÒNG & THẾ GIỚI SONG SONG]'
-        : '[KHÓA CỨNG GÓC NHÌN THƯỢNG ĐẾ KHI CẮT CẢNH, VỊ TRÍ TIẾNG LÒNG & KHÔI PHỤC THẾ GIỚI SONG SONG]',
+        : '[KHÓA CỨNG GÓC NHÌN THƯỢNG ĐẾ KHI CẮT CẢNH, VỊ TRÍ TIẾNG LÒNG & BẮT BUỘC THẾ GIỚI SONG SONG SAU HUD]',
       `- GÓC NHÌN THƯỢNG ĐẾ KHI CẮT CẢNH (VIẾT SÂU ~1 TRANG — CẤM SƠ SÀI): Khi người chơi cắt cảnh hoặc chuyển góc nhìn sang nhân vật khác (VD: diễn viên Trung, idol Hàn, nghệ sĩ, tu sĩ hoặc NPC trong bối cảnh), TUYỆT ĐỐI KHÔNG viết sơ sài vài câu thoại mà PHẢI triển khai thành một mạch tự sự dài có chiều sâu tương đương ~1 trang đầy đặn theo đúng nhịp mạch truyện hiện tại (đủ không gian, sinh hoạt/hành động, đối thoại nhiều nhịp, tâm lý/tiếng lòng tại chỗ và biến chuyển thực tế). Kể cả khi người chơi không nêu đích danh tên, AI chủ động suy diễn nhân vật/tên thật phù hợp bối cảnh & giữ đúng thực tế/vị thế của họ (không ghép tên nghệ sĩ giả, không dùng tên khuôn mẫu phương Tây như Kaelen, Dante, Sera...${
         state.world?.genre === 'xianxia_vrmmo'
           ? '; trong Tu Tiên VRMMO tự động chuyển tên hiện đại sang tên/đạo hiệu Hán Việt tự nhiên như Kim Jennie → Kim Trân Ni, giữ nhập vai tu tiên 100%, TUYỆT ĐỐI CẤM từ meta "người chơi / thế giới khác / server / game / NPC" và không bịa bạn cũ/đồng hành giả'
           : ''
       }).`,
-      `- CẤM LÔI MAIN VÀO CẢNH CẮT & CẬP NHẬT TIẾN ĐỘ MAIN Ở [Thế giới song song]: Khi cắt cảnh sang NPC lạ / tuyến khác / góc nhìn nhân vật khác, ${exampleMcName}${recentCompanionsForSceneCut.length ? ` cùng người đi cùng (${recentCompanionsForSceneCut.join(', ')})` : ' và người đi cùng'} TUYỆT ĐỐI KHÔNG CÓ MẶT trong khung hình cắt cảnh đó, không đứng gần bên cạnh và không tình cờ chạm mặt nếu chưa có diễn biến di chuyển đặt hai bên vào cùng một chỗ. Thay vào đó, ${exampleMcName} vẫn tự vận hành tiếp nối đúng tiến độ từ trang liền trước ở bối cảnh riêng của mình, và PHẢI tóm tắt ngắn gọn, rõ ràng tiến độ/kết quả ${exampleMcName} đã hoàn thành ở đồng thời gian ngay trong khối [Thế giới song song] (<wave_parallel>) ở cuối trang.`,
+      `- CẤM LÔI MAIN VÀO CẢNH CẮT & CẬP NHẬT TIẾN ĐỘ MAIN Ở [Thế giới song song]: Khi cắt cảnh sang NPC lạ / tuyến khác / góc nhìn nhân vật khác, ${exampleMcName}${recentCompanionsForSceneCut.length ? ` cùng người đi cùng (${recentCompanionsForSceneCut.join(', ')})` : ' và người đi cùng'} TUYỆT ĐỐI KHÔNG CÓ MẶT trong khung hình cắt cảnh đó, không đứng gần bên cạnh và không tình cờ chạm mặt nếu chưa có diễn biến di chuyển đặt hai bên vào cùng một chỗ. Thay vào đó, ${exampleMcName} vẫn tự vận hành tiếp nối đúng tiến độ từ trang liền trước ở bối cảnh riêng của mình, và PHẢI tóm tắt ngắn gọn, rõ ràng tiến độ/kết quả ${exampleMcName} đã hoàn thành ở đồng thời gian ngay trong khối [Thế giới song song] ở cuối trang.`,
       `- ĐẶT ĐÚNG VỊ TRÍ TIẾNG LÒNG TRONG MẠCH TRUYỆN: Mọi đoạn Tiếng lòng (<wave_mind>...</wave_mind> hoặc *in nghiêng* theo chế độ đang bật) BẮT BUỘC đặt ngay sát nhịp truyện, hành động, cảm xúc hoặc câu thoại tương ứng trong thân bài chính văn — TUYỆT ĐỐI CẤM gom dồn tất cả Tiếng lòng vào một khối/ô ở cuối trang hay cuối lượt.`,
-      `- KHÔI PHỤC [Thế giới song song] (<wave_parallel>) NHƯ CŨ: Chỉ cập nhật đồng thời gian các nhân vật có căn cứ từ lorebook, hồ sơ, save kế thừa hoặc mạch truyện hiện tại (kèm phân đoạn tóm tắt tiến độ ${exampleMcName} nếu chính văn đang cắt cảnh), tách rõ địa điểm & thời điểm, không gán suy nghĩ về ${exampleMcName} cho NPC chưa từng quen — TUYỆT ĐỐI KHÔNG tự thêm hay ép danh sách 3/5 người nổi tiếng ngẫu nhiên ngoài lore/hồ sơ/lượt dẫn.`,
+      `- BẮT BUỘC XUẤT [Thế giới song song] Ở CUỐI MỖI LƯỢT, NGAY SAU BẢNG HUD TRẠNG THÁI: Sau khi hoàn tất chính văn và cập nhật bảng HUD trạng thái (nếu chế độ có HUD), AI BẮT BUỘC phải xuất khối độc lập \`[Thế giới song song]\` (tách riêng ở bên dưới bảng HUD, có thể bọc \`<wave_parallel>...</wave_parallel>\` hoặc đặt tiêu đề \`[Thế giới song song]\`) gồm **2–4 gạch đầu dòng súc tích** cập nhật diễn biến bên ngoài / đồng đạo / sự kiện song song với ${exampleMcName} (chỉ dùng nhân vật/sự kiện có căn cứ từ lorebook, hồ sơ, save kế thừa hoặc mạch truyện hiện tại; kèm 1 gạch đầu dòng tóm tắt tiến độ ${exampleMcName} nếu chính văn đang cắt cảnh; tách rõ địa điểm & thời điểm, KHÔNG gán suy nghĩ về ${exampleMcName} cho NPC chưa quen, KHÔNG nhét 3/5 người nổi tiếng ngẫu nhiên và cô lập hoàn toàn khỏi \`partyAndRelationships\` / \`worldState.lockedEntities\`).`,
     ].join('\n'),
   });
 
@@ -4211,11 +4160,11 @@ export function buildMessagesPayload(
       activeArcsBlock,
       '[ĐIỀU LUẬT THÉP VỀ NHÂN CHỨNG (WITNESSES) & NGHI THỨC KIỂM TRA TRƯỚC KHI VIẾT <scene_audit>]',
       '- ĐIỀU LUẬT THÉP VỀ NHÂN CHỨNG: Trước khi để bất kỳ NPC nào đặt câu hỏi, ngạc nhiên hoặc tỏ ra không biết về một sự kiện/giao dịch/vật phẩm, BẮT BUỘC kiểm tra danh sách `witnesses` của sự kiện đó trong Active Arcs Memory. Nếu tên NPC nằm trong mục `witnesses`, người đó ĐÃ CHỨNG KIẾN và BIẾT RÕ sự việc — TUYỆT ĐỐI CẤM để họ hỏi lại như người ngoài cuộc.',
-      '- BẮT BUỘC TỰ KIỂM TRA TRƯỚC KHI VIẾT CHÍNH VĂN (<scene_audit>): Ở ĐẦU TIÊN của câu trả lời (TRƯỚC khi viết đoạn văn chính văn đầu tiên), BẮT BUỘC xuất một khối thẻ XML ngắn gọn theo đúng mẫu sau để tự khóa tri thức cảnh (thẻ này sẽ tự động ẩn hoàn toàn khỏi người chơi):',
+      '- TỰ KIỂM TRA SIÊU NGẮN TRƯỚC KHI VIẾT (<scene_audit> — TỐI ĐA 3–4 DÒNG): Ở ĐẦU TIÊN của câu trả lời (TRƯỚC chính văn), mở đúng 1 khối `<scene_audit>` thật ngắn gọn tối đa 3–4 dòng gạch ý (TUYỆT ĐỐI KHÔNG viết dài dòng làm tốn ngân sách chính văn; thẻ tự động ẩn khỏi người chơi):',
       '<scene_audit>',
-      '1. Nhóm đang có mặt / đi cùng nhau từ đầu cảnh tới giờ: [Liệt kê đầy đủ]',
-      '2. Sự kiện cốt lõi vừa xảy ra trong 5 lượt gần nhất: [Tóm tắt 1-2 câu]',
-      '3. Kiểm tra tri thức NPC: Tất cả những người ở mục (1) ĐỀU ĐÃ CHỨNG KIẾN mục (2). Cấm để họ hỏi lại như người ngoài cuộc.',
+      '- Có mặt: [Tên nhân vật đang cùng hiện trường]',
+      '- Vừa xảy ra: [1 câu cực ngắn]',
+      '- Nhân chứng: [Ai đã thấy sự việc trên — cấm giả vờ không biết]',
       '</scene_audit>',
       'Ngay sau thẻ đóng </scene_audit>, viết thẳng vào chính văn tự sự bình thường (không lặp lại nội dung kiểm tra vào lời kể).',
     ]
@@ -4231,26 +4180,22 @@ export function buildMessagesPayload(
           : 'Người chơi vừa gửi kèm một bức ảnh trong cảnh hiện tại.')
       }${visionHint}`
     : (cur.user || '').trim() || 'Tiếp tục diễn biến cảnh hiện tại.';
-  // Attach the length-lock + anti-history-imitation + 3-layer scene block at the ABSOLUTE END
-  // of `messages` (immediately before the assistant turn) so both OpenAI `messages` and Gemini `contents`
-  // enforce it with maximum recency weight.
-  const tailLockBlock = isHighLengthMode
-    ? buildTailLongProseLockBlock({
-        isLongProseMode,
-        isMartialOrCultivation,
-        minWords: resolvedMinWords,
-        maxWords: resolvedMaxWords,
-      })
-    : '';
   const tailCutawayRecencyCue = isSceneCutOrSeparatePovPrompt
-    ? `[NHẮC GẤP CẮT CẢNH GÓC NHÌN THƯỢNG ĐẾ]: Viết mạch tự sự sâu ~1 trang theo đúng nhịp truyện cho tuyến nhân vật được cắt sang (suy luận nhân vật/tên thật hợp bối cảnh${
+    ? `[NHẮC CẮT CẢNH GÓC NHÌN THƯỢNG ĐẾ]: Viết mạch tự sự sâu theo đúng nhịp truyện & ngân sách Response Length cho tuyến nhân vật được cắt sang (suy luận nhân vật/tên thật hợp bối cảnh${
         state.world?.genre === 'xianxia_vrmmo'
           ? ', chuyển sang tên/đạo hiệu Hán Việt tự nhiên và nhập vai tu tiên 100%'
           : ''
-      }); đặt Tiếng lòng ngay đúng nhịp đối thoại/cảm xúc trong thân bài (cấm dồn cuối trang); không kéo ${exampleMcName} vào cảnh cắt mà tóm gọn tiến độ ${exampleMcName} nối tiếp từ trang trước trong khối <wave_parallel> ([Thế giới song song]) cuối trang (không thêm 3 người nổi tiếng ngẫu nhiên).`
+      }); đặt Tiếng lòng đúng nhịp trong thân bài (cấm dồn cuối trang); không kéo ${exampleMcName} vào cảnh cắt mà tóm tắt ngắn gọn tiến độ ${exampleMcName} trong khối [Thế giới song song] ngay sau bảng HUD cuối trang.`
+    : '';
+  const tailLengthCue = isExpandedResponseBudget
+    ? `[NHẮC ĐỘ DÀI THEO RESPONSE LENGTH]: Người chơi đang đặt ngân sách Response Length cao (${
+        responseLengthTokens > 0
+          ? `${responseLengthTokens.toLocaleString('en-US')} tokens`
+          : 'mở rộng'
+      }) — hãy thoải mái triển khai sâu, nhiều nhịp đối thoại và miêu tả chi tiết tỷ lệ thuận với ngân sách này (không tự cắt ngắn quanh ~1.600 chữ), rồi xuất đủ HUD (nếu có) + khối [Thế giới song song] (2–4 gạch đầu dòng súc tích) ở ngay dưới HUD.`
     : '';
   // POST-HISTORY IMMUTABLE ANCHOR (highest LLM recency attention slot on BOTH OpenAI & Gemini):
-  // Placed IMMEDIATELY BEFORE the player's newest action message after the 12–16 turn raw history window.
+  // Placed IMMEDIATELY BEFORE the player's newest action message after the 8–10 turn raw history window.
   const combinedEidolonAnchor = [
     eidolonPostHistoryAnchorBlock,
     state.world?.genre === 'eidolon_vrmmo'
@@ -4265,7 +4210,7 @@ export function buildMessagesPayload(
   const anchoredUserBody = combinedEidolonAnchor
     ? `${combinedEidolonAnchor}\n\n[HÀNH ĐỘNG MỚI NHẤT CỦA NGƯỜI CHƠI]:\n${rawUserText}`
     : rawUserText;
-  const userText = [anchoredUserBody, tailCutawayRecencyCue, tailLockBlock]
+  const userText = [anchoredUserBody, tailCutawayRecencyCue, tailLengthCue]
     .filter(Boolean)
     .join('\n\n');
   if (hasAttachedImages) {
@@ -4839,13 +4784,9 @@ function buildContinueFragmentMessages(
   const mvuEligibility = getMvuEligibility(state);
   const curTurn = state.turns[turnIndex];
   const prevTurn = turnIndex > 0 ? state.turns[turnIndex - 1] : null;
-  const isLongProseContinue = isHighLengthProseConfig(state);
-  const existingProseWords = stripStoryPlanningAndMeta(existingText)
-    .trim()
-    .split(/\s+/)
-    .filter(Boolean).length;
-  const needsLongContinueDepth =
-    isLongProseContinue && existingProseWords < 2800;
+  const continueResponseTokens = resolveEffectiveResponseLength(state.config);
+  const isExpandedContinueBudget =
+    continueResponseTokens === 0 || continueResponseTokens >= 7600;
 
   const tailBudget = 3200;
   const existingTail =
@@ -4912,9 +4853,13 @@ function buildContinueFragmentMessages(
     ])
       ? buildDefaultMcPersonalityRuleBlock(mcName, { compact: true })
       : '',
-    needsLongContinueDepth
-      ? `3. GIỮ TRỌN NHỊP TRƯỜNG THIÊN (hiện mới có ~${existingProseWords} chữ): Hãy viết nối tiếp thật sâu đủ 3 lớp (không gian/ánh sáng/chuyển động cơ thể/vi biểu cảm; hội thoại nhiều nhịp kèm tâm lý xen kẽ không tóm tắt; diễn biến tiếp nối mở tình huống mới), đưa tổng chính văn đạt tối thiểu 2.500–3.500 chữ (khuyến khích 3.000–3.500+ chữ, không tính <lk_cot>, <lk_mind>, <lk_parallel>, <UpdateVariable>) rồi mới khép cảnh — TUYỆT ĐỐI không kết thúc cảnh vội vàng.`
-      : '3. Giữ độ dài phần nối tiếp đầy đặn và liền mạch (~600 – 1.200 chữ nếu cảnh chưa khép) để hoàn tất trọn vẹn cảnh hiện tại.',
+    isExpandedContinueBudget
+      ? `3. Triển khai nối tiếp tự nhiên, có chiều sâu tương xứng ngân sách Response Length (${
+          continueResponseTokens > 0
+            ? `${continueResponseTokens.toLocaleString('en-US')} tokens`
+            : 'mở rộng'
+        }) để hoàn tất trọn vẹn cảnh hiện tại (tả sâu không gian, đối thoại và tâm lý xen kẽ; không vội tóm tắt kết cảnh).`
+      : '3. Giữ độ dài phần nối tiếp cân đối, liền mạch theo ngân sách Response Length để hoàn tất trọn vẹn cảnh hiện tại.',
     `4. Sau khi kết thúc phần chính văn nối tiếp, xuất đầy đủ thẻ cuối lượt còn thiếu (${
       mvuEligibility.eligible
         ? mvuEligibility.flavor === 'dong_kinh' ||
@@ -4971,12 +4916,12 @@ function buildContinueFragmentMessages(
       : []),
     ...(mvuEligibility.eligible && mvuEligibility.flavor === 'eidolon_vrmmo'
       ? [
-          '5. Khi kết thúc lượt EIDOLON: Royal Road · Thế Giới Thực & VRMMO: BẮT BUỘC giữ nguyên `realWorldLocation` & `realWorldCompanions` khi log out (cấm tự về phòng ngủ nhà riêng), khóa cứng `expMax = level * 100`, MỖI KHI LÊN 1 CẤP BẮT BUỘC cộng `+5 Điểm Tiềm Năng Tự Do` vào `freeStatPoints` và hiển thị `🎯 Điểm tự do: X` trên HUD (cấm quên cộng hoặc tự xóa về 0), đồng bộ CHÍNH XÁC phẩm chất trang bị/vật phẩm (`Thường / Tốt / Hiếm / Cực Hiếm / Sử Thi / Truyền Thuyết`, cấm hạ bậc về `[Thường]`) và CHUẨN HÓA + ĐỒNG BỘ NGUYÊN VĂN 100% CHỈ SỐ TRANG BỊ TRONG `<mvu_state>` (cả 6 ô đang mặc lẫn túi đồ phải chép đủ 100% dòng chỉ số chính, từng dòng chỉ số phụ và hiệu ứng/kỹ năng bị động y hệt bảng thông tin trong truyện — CẤM gộp chung chung kiểu "Tăng nhẹ chỉ số"/"All Stats"/"+10 công lực", CẤM làm tròn, bớt dòng, sinh số "+ ảo" hay tự giảm chỉ số qua các lượt; khung phẩm chất: `[Thường]` +2~+5 1 dòng; `[Tốt]` +6~+12 1 dòng chính; `[Hiếm]` +13~+25 + 1 dòng phụ; `[Cực Hiếm]` +26~+45 + 2 dòng phụ + 1 bị động nhẹ; `[Sử Thi]/[Truyền Thuyết]` +50 trở lên + nhiều dòng + 1 kỹ năng/nội tại đặc biệt), KHÓA TIỀN TỆ KHÔNG TỰ QUY ĐỔI (TUYỆT ĐỐI CẤM tự đổi 100 Bạc → 1 Vàng hay 100 Đồng lẻ → 1 Bạc trong túi đồ/HUD/`<mvu_state>`, ví dụ 150 Bạc giữ nguyên `150 Bạc` — chỉ đổi sang Vàng khi trực tiếp tới Thợ Rèn / Lò Đúc Tiền / Ngân Hàng / Thương Hội để đúc/đổi tiền), chỉ dùng đúng 5 chỉ số cơ bản `STR · AGI · VIT · INT · WIS` (cấm bịa `DEX`), giữ nguyên 1 NGƯỜI = 1 BẢN GHI (`Tên Thật [IGN: Nickname]`) cùng giới tính/nghề nghiệp/làng đã khóa (cấm tách Tên Thật và IGN thành 2 người), để từng nhân vật tự do đặt IGN khớp lorebook/quốc tịch (cấm tự bịa nickname thuần Việt cho người nước ngoài; đã bỏ hoàn toàn luật ẩn danh giấu tên), tính giờ đời thực liên tục theo múi giờ địa phương từ mốc mở server (không suy từ giờ game x3), đọc/xuất chuỗi Nghề nghiệp & Tiến hóa đúng theo Lorebook người chơi nạp vào & hệ thống 1.000 Làng Tân Thủ (#0001–#1000, xuất làng Lv.10), chỉ thêm người đã gặp trực tiếp vào danh bạ & CẤM xóa người đang Offline/ở khu vực khác; đặt Tiếng lòng đúng nhịp trong thân bài chính văn (CẤM gom dồn xuống cuối trang); xuất khối `<wave_parallel>...</wave_parallel>` (`[Thế giới song song]`) theo cấu trúc gốc cho các nhân vật có căn cứ trong lorebook/hồ sơ/save/lượt truyện (và tóm tắt ngắn gọn tiến độ Main nếu chính văn đang cắt cảnh sang nhân vật khác — TUYỆT ĐỐI KHÔNG tự thêm danh sách 3/5 người nổi tiếng ngẫu nhiên ngoài lore/hồ sơ/lượt dẫn, KHÔNG đưa nhân vật chỉ xuất hiện ở `<wave_parallel>` vào `partyAndRelationships` hay `worldState.lockedEntities`); sau đó xuất đủ 14 dòng bảng trạng thái `🎮 [EIDOLON: ROYAL ROAD · THẾ GIỚI THỰC & VRMMO HUD]` dạng văn bản thuần từng dòng (TUYỆT ĐỐI KHÔNG dùng backtick ` quanh con số, dòng `📊 Chỉ số & Ẩn:` có `🎯 Điểm tự do: X`, tách riêng 2 dòng `🗡️ Vũ khí:` và `🛡️ Trang phục & Phụ kiện:` theo 6 ô trang bị; dòng `👥 Tổ đội / NPC` tách từng người bằng `·` hoặc `;`; TUYỆT ĐỐI KHÔNG bọc bằng ```markdown, ```text hay ```) rồi xuất `<mvu_state>...</mvu_state>` đồng bộ 1-1 ngay trước `<lk_choices>`.',
+          '5. Khi kết thúc lượt EIDOLON: Royal Road · Thế Giới Thực & VRMMO: BẮT BUỘC giữ nguyên `realWorldLocation` & `realWorldCompanions` khi log out (cấm tự về phòng ngủ nhà riêng), khóa cứng `expMax = level * 100`, MỖI KHI LÊN 1 CẤP BẮT BUỘC cộng `+5 Điểm Tiềm Năng Tự Do` vào `freeStatPoints` và hiển thị `🎯 Điểm tự do: X` trên HUD (cấm quên cộng hoặc tự xóa về 0), đồng bộ CHÍNH XÁC phẩm chất trang bị/vật phẩm (`Thường / Tốt / Hiếm / Cực Hiếm / Sử Thi / Truyền Thuyết`, cấm hạ bậc về `[Thường]`) và CHUẨN HÓA + ĐỒNG BỘ NGUYÊN VĂN 100% CHỈ SỐ TRANG BỊ TRONG `<mvu_state>` (cả 6 ô đang mặc lẫn túi đồ phải chép đủ 100% dòng chỉ số chính, từng dòng chỉ số phụ và hiệu ứng/kỹ năng bị động y hệt bảng thông tin trong truyện — CẤM gộp chung chung kiểu "Tăng nhẹ chỉ số"/"All Stats"/"+10 công lực", CẤM làm tròn, bớt dòng, sinh số "+ ảo" hay tự giảm chỉ số qua các lượt; khung phẩm chất: `[Thường]` +2~+5 1 dòng; `[Tốt]` +6~+12 1 dòng chính; `[Hiếm]` +13~+25 + 1 dòng phụ; `[Cực Hiếm]` +26~+45 + 2 dòng phụ + 1 bị động nhẹ; `[Sử Thi]/[Truyền Thuyết]` +50 trở lên + nhiều dòng + 1 kỹ năng/nội tại đặc biệt), KHÓA TIỀN TỆ KHÔNG TỰ QUY ĐỔI (TUYỆT ĐỐI CẤM tự đổi 100 Bạc → 1 Vàng hay 100 Đồng lẻ → 1 Bạc trong túi đồ/HUD/`<mvu_state>`, ví dụ 150 Bạc giữ nguyên `150 Bạc` — chỉ đổi sang Vàng khi trực tiếp tới Thợ Rèn / Lò Đúc Tiền / Ngân Hàng / Thương Hội để đúc/đổi tiền), chỉ dùng đúng 5 chỉ số cơ bản `STR · AGI · VIT · INT · WIS` (cấm bịa `DEX`), giữ nguyên 1 NGƯỜI = 1 BẢN GHI (`Tên Thật [IGN: Nickname]`) cùng giới tính/nghề nghiệp/làng đã khóa (cấm tách Tên Thật và IGN thành 2 người), để từng nhân vật tự do đặt IGN khớp lorebook/quốc tịch (cấm tự bịa nickname thuần Việt cho người nước ngoài; đã bỏ hoàn toàn luật ẩn danh giấu tên), tính giờ đời thực liên tục theo múi giờ địa phương từ mốc mở server (không suy từ giờ game x3), đọc/xuất chuỗi Nghề nghiệp & Tiến hóa đúng theo Lorebook người chơi nạp vào & hệ thống 1.000 Làng Tân Thủ (#0001–#1000, xuất làng Lv.10), chỉ thêm người đã gặp trực tiếp vào danh bạ & CẤM xóa người đang Offline/ở khu vực khác; đặt Tiếng lòng đúng nhịp trong thân bài chính văn (CẤM gom dồn xuống cuối trang); xuất đủ 14 dòng bảng trạng thái `🎮 [EIDOLON: ROYAL ROAD · THẾ GIỚI THỰC & VRMMO HUD]` dạng văn bản thuần từng dòng (TUYỆT ĐỐI KHÔNG dùng backtick ` quanh con số, dòng `📊 Chỉ số & Ẩn:` có `🎯 Điểm tự do: X`, tách riêng 2 dòng `🗡️ Vũ khí:` và `🛡️ Trang phục & Phụ kiện:` theo 6 ô trang bị; dòng `👥 Tổ đội / NPC` tách từng người bằng `·` hoặc `;`; TUYỆT ĐỐI KHÔNG bọc bằng ```markdown, ```text hay ```); NGAY SAU bảng HUD trên, BẮT BUỘC xuất khối độc lập `[Thế giới song song]` (2–4 gạch đầu dòng súc tích về diễn biến bên ngoài / đồng đạo / sự kiện song song có căn cứ từ lorebook/hồ sơ/save/lượt truyện, kèm tóm tắt tiến độ Main nếu chính văn đang cắt cảnh; TUYỆT ĐỐI KHÔNG tự thêm 3/5 người nổi tiếng ngẫu nhiên, KHÔNG đưa nhân vật ngoài sân khấu vào `partyAndRelationships` hay `worldState.lockedEntities`); rồi xuất `<mvu_state>...</mvu_state>` đồng bộ 1-1 ngay trước `<lk_choices>`.',
         ]
       : []),
     ...(mvuEligibility.eligible && mvuEligibility.flavor === 'xianxia_vrmmo'
       ? [
-          '5. Khi kết thúc lượt Thái Sơ Linh Giới · Tu Tiên VRMMO: giữ chặt nén chỉ số theo cảnh giới chống lạm phát, không bãi farm quái (tập trung săn tài nguyên tự nhiên có chu kỳ hồi phục), giữ đúng thân phận Tán Tu hoặc điều kiện thực tế vào Tông Môn, nhập vai 100% cổ phong tu tiên (TUYỆT ĐỐI CẤM NPC/lời dẫn nhắc "người chơi", "game", "server", "thế giới khác", "EXP", "level", "NPC"), tự chuyển hóa tên hiện đại sang tên/đạo hiệu Hán Việt tự nhiên, không spawn random bạn cũ/tên khuôn mẫu (`Kaelen, Dante, Sera...`), đặt Tiếng lòng đúng nhịp trong thân bài (CẤM dồn cuối trang); xuất khối `<wave_parallel>...</wave_parallel>` (`[Thế giới song song]`) theo thiết lập cũ cho nhân vật có căn cứ từ lorebook/hồ sơ/save/lượt truyện (kèm tóm gọn tiến độ Main nếu chính văn đang cắt cảnh sang nhân vật khác, BỎ 3 người nổi tiếng ngẫu nhiên); rồi xuất đủ 14 dòng bảng trạng thái `⛰️ [THÁI SƠ LINH GIỚI · TU TIÊN VRMMO HUD]` dạng văn bản thuần (KHÔNG backtick, KHÔNG bọc ```) kèm `<mvu_state>...</mvu_state>` đồng bộ 1-1 ngay trước `<lk_choices>`.',
+          '5. Khi kết thúc lượt Thái Sơ Linh Giới · Tu Tiên VRMMO: giữ chặt nén chỉ số theo cảnh giới chống lạm phát, không bãi farm quái (tập trung săn tài nguyên tự nhiên có chu kỳ hồi phục), giữ đúng thân phận Tán Tu hoặc điều kiện thực tế vào Tông Môn, nhập vai 100% cổ phong tu tiên (TUYỆT ĐỐI CẤM NPC/lời dẫn nhắc "người chơi", "game", "server", "thế giới khác", "EXP", "level", "NPC"), tự chuyển hóa tên hiện đại sang tên/đạo hiệu Hán Việt tự nhiên, không spawn random bạn cũ/tên khuôn mẫu (`Kaelen, Dante, Sera...`), đặt Tiếng lòng đúng nhịp trong thân bài (CẤM dồn cuối trang); xuất đủ 14 dòng bảng trạng thái `⛰️ [THÁI SƠ LINH GIỚI · TU TIÊN VRMMO HUD]` dạng văn bản thuần (KHÔNG backtick, KHÔNG bọc ```); NGAY SAU bảng HUD, BẮT BUỘC xuất khối độc lập `[Thế giới song song]` (2–4 gạch đầu dòng súc tích về diễn biến bên ngoài / đồng đạo / sự kiện song song có căn cứ từ lorebook/hồ sơ/save/lượt truyện, kèm tóm gọn tiến độ Main nếu chính văn đang cắt cảnh) rồi xuất `<mvu_state>...</mvu_state>` đồng bộ 1-1 ngay trước `<lk_choices>`.',
         ]
       : []),
     ...(mvuEligibility.eligible && mvuEligibility.flavor === 'kairo_studio'
@@ -5018,8 +4963,8 @@ function buildContinueFragmentMessages(
     role: 'assistant',
     content: existingTail,
   });
-  const continueInstruction = needsLongContinueDepth
-    ? `Hãy viết nối tiếp ngay lập tức từ đúng chỗ câu/đoạn trên đang bị ngắt dở (không lặp lại phần đã viết), triển khai sâu đủ 3 lớp và đưa tổng chính văn đạt tối thiểu 2.500–3.500+ chữ trước khi khép lượt (tuyệt đối không kết thúc cảnh vội vàng hay bắt chước lượt cũ).`
+  const continueInstruction = isExpandedContinueBudget
+    ? 'Hãy viết nối tiếp ngay lập tức từ đúng chỗ câu/đoạn trên đang bị ngắt dở (không lặp lại phần đã viết), triển khai tự nhiên có chiều sâu tương xứng ngân sách Response Length rồi hoàn tất bảng HUD (nếu có), khối [Thế giới song song] ngay dưới HUD và các thẻ cuối lượt.'
     : 'Hãy viết nối tiếp ngay lập tức từ đúng chỗ câu/đoạn trên đang bị ngắt dở để hoàn tất trọn vẹn lượt này (không lặp lại phần đã viết).';
   msgs.push({
     role: 'user',
@@ -5239,11 +5184,9 @@ function buildSeamlessAutoResumeMessages(options: {
     missingTags.push('xuất đầy đủ khối <mvu_state>...</mvu_state>');
   }
 
-  const isLongProseResume = isHighLengthProseConfig(state);
-  const proseAlreadyStreamed = stripStoryPlanningAndMeta(accumulatedRaw).trim();
-  const streamedWordCount = proseAlreadyStreamed
-    ? proseAlreadyStreamed.split(/\s+/).filter(Boolean).length
-    : 0;
+  const resumeResponseTokens = resolveEffectiveResponseLength(state.config);
+  const isExpandedResumeBudget =
+    resumeResponseTokens === 0 || resumeResponseTokens >= 7600;
   const hasClosedUpdateVarInResume =
     /<UpdateVariable\b/i.test(accumulatedRaw) &&
     /<\/UpdateVariable\s*>/i.test(accumulatedRaw) &&
@@ -5252,8 +5195,7 @@ function buildSeamlessAutoResumeMessages(options: {
     !hasUnclosedUpdateVariable &&
     !/<\/lk_choices\s*>/i.test(accumulatedRaw) &&
     !hasClosedUpdateVarInResume;
-  const needsMoreLongProseDepth =
-    isLongProseResume && stillMidProseResume && streamedWordCount < 2800;
+  const keepExpandedResumeDepth = isExpandedResumeBudget && stillMidProseResume;
 
   let resumeEidolonPostAnchor = '';
   const resumeEidolonLock =
@@ -5300,12 +5242,16 @@ function buildSeamlessAutoResumeMessages(options: {
     'QUY TẮC NỐI LUỒNG LIỀN MẠCH TUYỆT ĐỐI:',
     `1. Viết nối tiếp NGAY LẬP TỨC từ đúng ký tự cuối cùng của đoạn trợ lý đang dở ("...${exactTail}").`,
     '2. TUYỆT ĐỐI KHÔNG lặp lại bất kỳ câu, ý hay thẻ mở nào đã xuất ở đoạn trên; KHÔNG tóm tắt lại, KHÔNG mở lại <wave_mind>/<lk_mind> và KHÔNG viết suy nghĩ tiếng Anh.',
-    needsMoreLongProseDepth
-      ? `3. GIỮ TRỌN NHỊP TRƯỜNG THIÊN (TỐI THIỂU 2.500–3.500+ CHỮ CHÍNH VĂN): Phần chính văn đã xuất mới đạt khoảng ${streamedWordCount} chữ — TUYỆT ĐỐI KHÔNG vội tóm tắt, không kết thúc cảnh sớm chỉ vì luồng vừa nối lại. Hãy tiếp tục triển khai sâu đủ 3 lớp (tả sâu không gian/ánh sáng/chuyển động cơ thể/vi biểu cảm; hội thoại nhiều nhịp kèm tâm lý xen kẽ không tóm tắt; diễn biến tiếp nối mở tình huống mới) cho đến khi tổng chính văn chạm tối thiểu 2.500–3.500 chữ (khuyến khích 3.000–3.500+ chữ, không tính thẻ meta/biến) rồi mới xuất thẻ kết lượt.`
+    keepExpandedResumeDepth
+      ? `3. GIỮ NHỊP TỰ NHIÊN THEO RESPONSE LENGTH: Phần luồng vừa nối lại không cần kết cảnh vội vã — hãy tiếp tục triển khai trọn vẹn cảnh, đối thoại và diễn biến tương xứng ngân sách Response Length (${
+          resumeResponseTokens > 0
+            ? `${resumeResponseTokens.toLocaleString('en-US')} tokens`
+            : 'mở rộng'
+        }) rồi hoàn tất bảng HUD (nếu có) và khối [Thế giới song song] ngay dưới HUD.`
       : '',
     missingTags.length > 0
-      ? `${needsMoreLongProseDepth ? '4' : '3'}. Sau khi hoàn tất trọn vẹn chính văn (hoặc đóng phần thẻ đang dở), BẮT BUỘC ${missingTags.join(' rồi ')} và DỪNG NGAY lập tức.`
-      : `${needsMoreLongProseDepth ? '4' : '3'}. Hoàn tất trọn vẹn phần kết của lượt truyện rồi DỪNG NGAY lập tức.`,
+      ? `${keepExpandedResumeDepth ? '4' : '3'}. Sau khi hoàn tất trọn vẹn chính văn (hoặc đóng phần thẻ đang dở), BẮT BUỘC ${missingTags.join(' rồi ')} và DỪNG NGAY lập tức.`
+      : `${keepExpandedResumeDepth ? '4' : '3'}. Hoàn tất trọn vẹn phần kết của lượt truyện rồi DỪNG NGAY lập tức.`,
   ];
 
   // If <UpdateVariable> or <mvu_state> is still missing, attach the MVU directive so the schema stays 100% accurate
@@ -5430,8 +5376,8 @@ function buildSeamlessAutoResumeMessages(options: {
   });
   const resumePromptText = hasUnclosedUpdateVariable
     ? `Luồng vừa bị ngắt ngay bên trong thẻ <UpdateVariable>. Hãy tiếp tục xuất chính xác phần JSONPatch và thẻ đóng </UpdateVariable>${!/<\/lk_choices>/i.test(accumulatedRaw) ? ' cùng <lk_choices>...</lk_choices>' : ''} ngay từ ký tự cuối cùng ở trên, không lặp lại phần đã xuất.`
-    : needsMoreLongProseDepth
-      ? `Luồng mạng vừa bị ngắt giữa chừng ngay sau đoạn "...${exactTail}" (chính văn hiện mới khoảng ${streamedWordCount} chữ). Hãy viết nối tiếp liền mạch ngay từ đúng ký tự cuối cùng đó, triển khai sâu đủ 3 lớp (tả sâu không gian/ánh sáng/cơ thể/vi biểu cảm; hội thoại nhiều nhịp kèm tâm lý xen kẽ không tóm tắt; diễn biến tiếp nối mở tình huống mới, không kết thúc cảnh vội vàng) cho đến khi tổng chính văn đạt tối thiểu 2.500–3.500+ chữ${missingTags.length > 0 ? ' rồi mới xuất đầy đủ thẻ cuối lượt' : ''}.`
+    : keepExpandedResumeDepth
+      ? `Luồng mạng vừa bị ngắt giữa chừng ngay sau đoạn "...${exactTail}". Hãy viết nối tiếp liền mạch ngay từ đúng ký tự cuối cùng đó (không lặp lại chữ/ý đã xuất), triển khai tự nhiên tương xứng ngân sách Response Length cho tới khi hoàn tất trọn vẹn cảnh, HUD (nếu có), khối [Thế giới song song] ngay dưới HUD${missingTags.length > 0 ? ' và đầy đủ thẻ cuối lượt' : ''}.`
       : `Luồng mạng vừa bị ngắt giữa chừng ngay sau đoạn "...${exactTail}". Hãy viết nối tiếp liền mạch ngay từ đúng ký tự cuối cùng đó (không lặp lại chữ/ý đã xuất) cho đến khi hoàn tất trọn vẹn lượt truyện${missingTags.length > 0 ? ' và đầy đủ thẻ cuối lượt' : ''}.`;
   msgs.push({
     role: 'user',

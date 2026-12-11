@@ -42,9 +42,34 @@ const sidePanelExtractCache = new Map<string, ExtractedSidePanels>();
 const INNER_THOUGHT_HEADER_RE =
   /^\s*(?:#{1,6}\s*)?(?:[*_~`>\s]*)(?:[\p{Extended_Pictographic}\uFE0F\s]*)?(?:\*{1,2})?\[\s*Tiếng\s*lòng(?:\s*[^\]]{0,32})?\s*\](?:\*{1,2})?\s*[:：\-–—]?\s*(.*)$/iu;
 const PARALLEL_WORLD_HEADER_RE =
-  /^\s*(?:#{1,6}\s*)?(?:[*_~`>\s]*)(?:[\p{Extended_Pictographic}\uFE0F\s]*)?(?:\*{1,2})?\[\s*(?:Thế\s*giới\s*song\s*song|Sổ\s*tuyến\s*ẩn)(?:\s*[^\]]{0,36})?\s*\](?:\*{1,2})?\s*[:：\-–—]?\s*(.*)$/iu;
+  /^\s*(?:#{1,6}\s*)?(?:[*_~`>\s]*)(?:[\p{Extended_Pictographic}\uFE0F\s]*)?(?:(?:\*{1,2})?\[\s*(?:Thế\s*giới\s*song\s*song|Sổ\s*tuyến\s*ẩn)(?:\s*[^\]]{0,36})?\s*\](?:\*{1,2})?|(?:\*{1,2}|#{1,4}\s*)\s*(?:Thế\s*giới\s*song\s*song|Sổ\s*tuyến\s*ẩn)(?:\*{1,2})?)\s*[:：\-–—]?\s*(.*)$/iu;
 const HUD_OR_BLOCK_BOUNDARY_RE =
-  /^\s*(?:[-*_]{3,}\s*$|═{3,}|─{3,}|(?:🎮|⚽|📊|🏢|📋|🧭|🗓️|⛰️)\s*\[|\[\s*(?:EIDOLON|KAIRO|EA\s*SPORTS|THÁI\s*SƠ|BẢNG\s*TRẠNG\s*THÁI|HUD|Gợi\s*ý|Lựa\s*chọn)\b|<\/?(?:mvu_state|lk_choices|wave_mind|wave_parallel|parallel_world|inner_thought)\b)/i;
+  /^\s*(?:[-*_]{3,}\s*$|═{3,}|─{3,}|━{3,}|(?:🎮|⚽|📊|🏢|📋|🧭|🗓️|⛰️|✍️?|🌐|🌌|🔮|🧬|💼)\s*\[|\[\s*(?:EIDOLON|KAIRO|EA\s*SPORTS|THÁI\s*SƠ|KHỞI\s*ĐIỂM|REAL\s*WORLD|HOÀNG\s*THIÊN|MINH\s*KÍNH|TRÙNG\s*SÀO|TYCOON|KHÁC\s*BIỆT|BẢNG\s*TRẠNG\s*THÁI|HUD|Gợi\s*ý|Lựa\s*chọn)\b|<\/?(?:mvu_state|UpdateVariable|JSONPatch|lk_choices|wave_mind|wave_parallel|parallel_world|inner_thought|visual_memory|story_image_prompts)\b)/iu;
+const STRICT_NON_DIVIDER_BOUNDARY_RE =
+  /^\s*(?:(?:🎮|⚽|📊|🏢|📋|🧭|🗓️|⛰️|✍️?|🌐|🌌|🔮|🧬|💼)\s*\[|\[\s*(?:EIDOLON|KAIRO|EA\s*SPORTS|THÁI\s*SƠ|KHỞI\s*ĐIỂM|REAL\s*WORLD|HOÀNG\s*THIÊN|MINH\s*KÍNH|TRÙNG\s*SÀO|TYCOON|KHÁC\s*BIỆT|BẢNG\s*TRẠNG\s*THÁI|HUD|Gợi\s*ý|Lựa\s*chọn)\b|<\/?(?:mvu_state|UpdateVariable|JSONPatch|lk_choices|wave_mind|wave_parallel|parallel_world|inner_thought|visual_memory|story_image_prompts)\b)/iu;
+const DIVIDER_ONLY_LINE_RE = /^\s*(?:[-*_]{3,}|═{3,}|─{3,}|━{3,})\s*$/;
+
+function cleanExtractedParallelBody(rawBody: string): string {
+  const lines = String(rawBody || '').split(/\r?\n/);
+  const cleaned: string[] = [];
+  for (let i = 0; i < lines.length; i += 1) {
+    const trimmed = lines[i].trim();
+    if (cleaned.length === 0) {
+      if (!trimmed || DIVIDER_ONLY_LINE_RE.test(trimmed)) continue;
+      const redundantHeader = PARALLEL_WORLD_HEADER_RE.exec(lines[i]);
+      if (redundantHeader) {
+        const inlineRest = (redundantHeader[1] || '').trim();
+        if (inlineRest) cleaned.push(inlineRest);
+        continue;
+      }
+    }
+    cleaned.push(lines[i]);
+  }
+  while (cleaned.length > 0 && (!cleaned[cleaned.length - 1].trim() || DIVIDER_ONLY_LINE_RE.test(cleaned[cleaned.length - 1].trim()))) {
+    cleaned.pop();
+  }
+  return cleaned.join('\n').trim();
+}
 
 function extractCollapsibleSidePanels(
   rawMainText: string,
@@ -86,17 +111,17 @@ function extractCollapsibleSidePanels(
   const parallelParts: string[] = [];
   let working = rawMainText;
 
-  // 1. Extract explicit XML tags (<wave_parallel>, <parallel_world>)
+  // 1. Extract explicit XML tags (<wave_parallel>, <parallel_world>) including unclosed streaming tails
   working = working.replace(
-    /<(?:wave_parallel|parallel_world)\b[^>]*>([\s\S]*?)<\/(?:wave_parallel|parallel_world)>/gi,
+    /<(?:wave_parallel|parallel_world)\b[^>]*>([\s\S]*?)(?:<\/(?:wave_parallel|parallel_world)\s*>|(?=\n\s*(?:(?:🎮|⚽|📊|🏢|📋|🧭|🗓️|⛰️|✍️?|🌐|🌌|🔮|🧬|💼)\s*\[|<\/?(?:mvu_state|UpdateVariable|lk_choices|wave_mind)\b))|$)/gi,
     (_m, body: string) => {
-      const cleaned = String(body || '').trim();
+      const cleaned = cleanExtractedParallelBody(String(body || ''));
       if (cleaned) parallelParts.push(cleaned);
       return '\n';
     },
   );
 
-  // 2. Extract bracketed markdown sections ([Thế giới song song] / [Sổ tuyến ẩn])
+  // 2. Extract bracketed / markdown-headed sections ([Thế giới song song] / [Sổ tuyến ẩn])
   const lines = working.split(/\r?\n/);
   const keptLines: string[] = [];
   let inParallelPanel = false;
@@ -104,7 +129,7 @@ function extractCollapsibleSidePanels(
 
   const flushParallelPanel = () => {
     if (!inParallelPanel) return;
-    const joined = activeBuffer.join('\n').trim();
+    const joined = cleanExtractedParallelBody(activeBuffer.join('\n'));
     if (joined) {
       parallelParts.push(joined);
     }
@@ -124,10 +149,17 @@ function extractCollapsibleSidePanels(
     }
 
     if (inParallelPanel) {
-      if (HUD_OR_BLOCK_BOUNDARY_RE.test(line)) {
+      if (STRICT_NON_DIVIDER_BOUNDARY_RE.test(line)) {
         flushParallelPanel();
-        if (!/^\s*[-*_]{3,}\s*$/.test(line)) {
-          keptLines.push(line);
+        keptLines.push(line);
+        continue;
+      }
+      if (DIVIDER_ONLY_LINE_RE.test(line)) {
+        let probe = i + 1;
+        while (probe < lines.length && !lines[probe].trim()) probe += 1;
+        const nextLine = probe < lines.length ? lines[probe] : '';
+        if (!nextLine || STRICT_NON_DIVIDER_BOUNDARY_RE.test(nextLine)) {
+          flushParallelPanel();
         }
         continue;
       }
@@ -201,7 +233,7 @@ function isHudClusterLine(line: string): boolean {
   if (
     INNER_THOUGHT_HEADER_RE.test(line) ||
     PARALLEL_WORLD_HEADER_RE.test(line) ||
-    /^\s*(?:\[\s*(?:Gợi\s*ý|Lựa\s*chọn)\b|<\/?(?:lk_choices|wave_mind|wave_parallel|parallel_world|inner_thought|mvu_state)\b)/i.test(
+    /^\s*(?:\[\s*(?:Gợi\s*ý|Lựa\s*chọn)\b|<\/?(?:lk_choices|wave_mind|wave_parallel|parallel_world|inner_thought|mvu_state|UpdateVariable)\b)/i.test(
       line,
     )
   ) {
@@ -2190,15 +2222,12 @@ export const ChatMessage = memo(function ChatMessage({
                     className="stream-caret mt-1 inline-block h-[1em] w-[2px] bg-sky-400 align-baseline"
                   />
                 )}
-                {beatSlots.endingSlot && (
-                  <div className="mt-4">{beatSlots.endingSlot}</div>
-                )}
               </div>
             )}
 
-            {/* Collapsible Panel: [Thế giới song song] — 0 DOM mounted when closed */}
+            {/* Collapsible Panel: [Thế giới song song] — standalone right below the end-of-page HUD */}
             {!showRawTags && sidePanels.parallelWorldText && (
-              <div className="mt-4 overflow-hidden rounded-xl border border-slate-800 bg-slate-950/90 md:border-cyan-400/22 md:bg-[#0e1a2b]">
+              <div className="mt-3.5 overflow-hidden rounded-xl border border-slate-800 bg-slate-950/90 md:border-cyan-400/22 md:bg-[#0e1a2b]">
                 <button
                   type="button"
                   aria-expanded={parallelWorldOpen}
@@ -2229,6 +2258,15 @@ export const ChatMessage = memo(function ChatMessage({
                 )}
               </div>
             )}
+
+            {!(
+              !showRawTags &&
+              isStreamingCurrentPage &&
+              !parsedAi.hasMainStory
+            ) &&
+              beatSlots.endingSlot && (
+                <div className="mt-4">{beatSlots.endingSlot}</div>
+              )}
 
             {/* Detailed MVU / Post-Meta Block — 0 DOM mounted when closed */}
             {showPostMeta && parsedAi.metaText && (

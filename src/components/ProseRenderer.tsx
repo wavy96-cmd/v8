@@ -380,15 +380,52 @@ const HUD_TITLE_LINE_RE =
 
 const HUD_DIVIDER_RE = /^\s*[━─═]{3,}\s*$/;
 
+const PROSE_PARALLEL_HEADER_RE =
+  /^\s*(?:#{1,6}\s*)?(?:[*_~`>\s]*)(?:[\p{Extended_Pictographic}\uFE0F\s]*)?(?:(?:\*{1,2})?\[\s*(?:Thế\s*giới\s*song\s*song|Sổ\s*tuyến\s*ẩn)(?:\s*[^\]]{0,36})?\s*\](?:\*{1,2})?|(?:\*{1,2}|#{1,4}\s*)\s*(?:Thế\s*giới\s*song\s*song|Sổ\s*tuyến\s*ẩn)(?:\*{1,2})?)\s*[:：\-–—]?\s*(.*)$/iu;
+
+const PROSE_PARALLEL_BOUNDARY_RE =
+  /^\s*(?:(?:🎮|⚽|📊|🏢|📋|🧭|🗓️|⛰️|✍️?|🌐|🌌|🔮|🧬|💼)\s*\[|\[\s*(?:EIDOLON|KAIRO|EA\s*SPORTS|THÁI\s*SƠ|KHỞI\s*ĐIỂM|REAL\s*WORLD|HOÀNG\s*THIÊN|MINH\s*KÍNH|TRÙNG\s*SÀO|TYCOON|KHÁC\s*BIỆT|BẢNG\s*TRẠNG\s*THÁI|HUD|Gợi\s*ý|Lựa\s*chọn)\b|<\/?(?:mvu_state|UpdateVariable|JSONPatch|lk_choices|wave_mind|wave_parallel|parallel_world|inner_thought|visual_memory|story_image_prompts)\b)/iu;
+
+const PROSE_DIVIDER_ONLY_RE = /^\s*(?:[-*_]{3,}|═{3,}|─{3,}|━{3,})\s*$/;
+
+function cleanProseParallelBody(rawBody: string): string {
+  const lines = String(rawBody || '').split(/\r?\n/);
+  const cleaned: string[] = [];
+  for (let i = 0; i < lines.length; i += 1) {
+    const trimmed = lines[i].trim();
+    if (cleaned.length === 0) {
+      if (!trimmed || PROSE_DIVIDER_ONLY_RE.test(trimmed)) continue;
+      const redundantHeader = PROSE_PARALLEL_HEADER_RE.exec(lines[i]);
+      if (redundantHeader) {
+        const inlineRest = (redundantHeader[1] || '').trim();
+        if (inlineRest) cleaned.push(inlineRest);
+        continue;
+      }
+    }
+    cleaned.push(lines[i]);
+  }
+  while (
+    cleaned.length > 0 &&
+    (!cleaned[cleaned.length - 1].trim() ||
+      PROSE_DIVIDER_ONLY_RE.test(cleaned[cleaned.length - 1].trim()))
+  ) {
+    cleaned.pop();
+  }
+  return cleaned.join('\n').trim();
+}
+
 function isHudStatusParagraph(part: string): boolean {
   const trimmed = part.trim();
   if (!trimmed) return false;
+  if (PROSE_PARALLEL_HEADER_RE.test(trimmed.split('\n')[0] || '')) {
+    return false;
+  }
   if (
     /⛰️?\s*\[THÁI\s*SƠ\s*LINH\s*GIỚI[^\]]*HUD\]/i.test(trimmed) ||
     /⚽?\s*\[EA\s*(?:SPORTS\s*)?FC\s*26\s*[·|]\s*PLAYER\s*CAREER\s*HUD\]/i.test(
       trimmed,
     ) ||
-    /✍️?\s*\[KHỞI\s*ĐIỂM\s*[·|]\s*HỒ\s*SƠ\s*TÁC\s*GIẢ\s*&\s*SÁNG\s*TÁC\s*HUD\]/i.test(
+    /✍️?\s*\[KHỞI\s*ĐIỂM\s*[·|]\s*HỒ\s*SƠ\s+TÁC\s*GIẢ\s*&\s*SÁNG\s*TÁC\s*HUD\]/i.test(
       trimmed,
     )
   ) {
@@ -511,9 +548,8 @@ function parseProseBlocks(
   const blocks: ProseBlock[] = [];
   let depth = 0;
 
-  const pushProseChunk = (chunk: string) => {
-    const cleanedChunk = chunk.replace(STRAY_PARALLEL_OR_MIND_TAG_RE, '');
-    const rawParts = cleanedChunk
+  const pushPlainParagraphChunk = (subChunk: string) => {
+    const rawParts = subChunk
       .split(/\n{2,}/)
       .map((p) => p.trim())
       .filter(Boolean);
@@ -529,6 +565,73 @@ function parseProseBlocks(
       }
       blocks.push({ kind: 'paragraph', text: part, initialMetaDepth });
     }
+  };
+
+  const pushProseChunk = (chunk: string) => {
+    const cleanedChunk = chunk.replace(STRAY_PARALLEL_OR_MIND_TAG_RE, '');
+    if (!showRawTags && /(?:Thế\s*giới\s*song\s*song|Sổ\s*tuyến\s*ẩn)/i.test(cleanedChunk)) {
+      const lines = cleanedChunk.split('\n');
+      let plainBuf: string[] = [];
+      let parallelBuf: string[] = [];
+      let inParallel = false;
+
+      const flushPlainBuf = () => {
+        const joined = plainBuf.join('\n').trim();
+        plainBuf = [];
+        if (joined) pushPlainParagraphChunk(joined);
+      };
+
+      const flushParallelBuf = () => {
+        if (!inParallel) return;
+        const body = cleanProseParallelBody(parallelBuf.join('\n'));
+        inParallel = false;
+        parallelBuf = [];
+        if (body) {
+          blocks.push({
+            kind: 'wave_parallel',
+            text: body,
+            unclosed: isStreaming,
+          });
+        }
+      };
+
+      for (let i = 0; i < lines.length; i += 1) {
+        const line = lines[i];
+        const headerMatch = PROSE_PARALLEL_HEADER_RE.exec(line);
+        if (headerMatch) {
+          flushPlainBuf();
+          flushParallelBuf();
+          inParallel = true;
+          const inlineRest = (headerMatch[1] || '').trim();
+          if (inlineRest) parallelBuf.push(inlineRest);
+          continue;
+        }
+        if (inParallel) {
+          if (PROSE_PARALLEL_BOUNDARY_RE.test(line)) {
+            flushParallelBuf();
+            plainBuf.push(line);
+            continue;
+          }
+          if (PROSE_DIVIDER_ONLY_RE.test(line)) {
+            let probe = i + 1;
+            while (probe < lines.length && !lines[probe].trim()) probe += 1;
+            const nextLine = probe < lines.length ? lines[probe] : '';
+            if (!nextLine || PROSE_PARALLEL_BOUNDARY_RE.test(nextLine)) {
+              flushParallelBuf();
+            }
+            continue;
+          }
+          parallelBuf.push(line);
+          continue;
+        }
+        plainBuf.push(line);
+      }
+      flushParallelBuf();
+      flushPlainBuf();
+      return;
+    }
+
+    pushPlainParagraphChunk(cleanedChunk);
   };
 
   const openTagRe =
@@ -590,13 +693,17 @@ function parseProseBlocks(
       nextCursor = openEnd + boundedEnd;
     }
 
-    const inner = rawInner
+    const rawInnerClean = rawInner
       .replace(STRAY_PARALLEL_OR_MIND_TAG_RE, '')
       .replace(
         unclosed ? /<\/?(?:[a-zA-Z_][a-zA-Z0-9_\s="-]{0,48})?$/ : /$^/,
         '',
       )
       .trim();
+    const inner =
+      blockKind === 'wave_parallel'
+        ? cleanProseParallelBody(rawInnerClean)
+        : rawInnerClean;
 
     if (inner || unclosed) {
       blocks.push({
@@ -799,13 +906,17 @@ const WaveParallelCard = memo(function WaveParallelCard({
         <div className="flex min-w-0 items-center gap-2">
           <Globe className="h-3.5 w-3.5 shrink-0 text-cyan-300" />
           <span className="text-xs font-semibold tracking-wide text-cyan-200 whitespace-nowrap">
-            Thế giới song song
+            [Thế giới song song]
           </span>
-          {previewHeaders.length > 0 && (
+          {previewHeaders.length > 0 ? (
             <span className="truncate text-xs text-cyan-300/80">
               · {previewHeaders.join(' / ')}
             </span>
-          )}
+          ) : paragraphs.length > 0 ? (
+            <span className="truncate text-xs text-cyan-300/75">
+              · {paragraphs.length} diễn biến
+            </span>
+          ) : null}
           {unclosed && isActiveStreaming && (
             <span className="text-[11px] italic text-cyan-300/70 whitespace-nowrap">
               (đang viết...)
