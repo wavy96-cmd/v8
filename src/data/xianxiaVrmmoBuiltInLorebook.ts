@@ -1211,7 +1211,7 @@ const RAW_XIANXIA_VRMMO_BUILTIN_ENTRIES: WorldLorebookEntry[] = [
 2. Thang Cảnh Giới Tiên Giới (Giai đoạn siêu hậu kỳ sau khi độ kiếp phi thăng — toàn bộ linh lực hóa Tiên Nguyên Lực, ngưng tụ Tiên Thai / Đạo Quả):
    - **Bán Tiên (Ngụy Tiên)** tại Phi Thăng Trì → **Nhân Tiên · Địa Tiên · Thiên Tiên · Huyền Tiên** → **Chân Tiên · Bất Hủ Kim Tiên · Thái Ất Ngọc Tiên · Đại La Kim Tiên** → **Tiên Vương (Tiên Quân)** → **Chuẩn Tiên Đế · Tiên Đế**.
 3. Khoảng Cách Thực Lực & Thọ Nguyên:
-   - Chênh lệch đại cảnh giới rất khắc nghiệt; muốn vượt cấp giao thủ cần phối hợp công pháp cao cấp, bản mệnh pháp bảo, trận/phù, địa lợi và trạng thái thực chiến (không dựa vào bơm số ảo).
+   - Chênh lệch **1 đại cảnh giới** (ví dụ Trúc Cơ đối đầu Luyện Khí) là khoảng cách sinh tử tuyệt đối về thần thức, linh lực áp chế và tốc độ. Khi tu sĩ cấp cao (như Trúc Cơ Trung/Hậu Kỳ) ra tay toàn lực với tu sĩ thấp hơn cả đại cảnh giới: thần thức khóa chặt mục tiêu khiến đối phương không thể chạy trốn, một đòn đủ đoạt mạng hoặc phế bỏ hoàn toàn — **CẤM** để kẻ yếu dễ dàng thoát thân dưới tay cường giả trừ khi có pháp bảo truyền tống cấp cao hoặc cường giả cùng cấp can thiệp.
    - Hơn 70% tu sĩ hạ giới cả đời kẹt ở Luyện Khí – Trúc Cơ vì thiếu tài nguyên hoặc căn cơ/đạo tâm không đủ; khoảng cách thọ nguyên tạo nên chênh lệch thế hệ sâu sắc giữa tán tu trẻ và lão tổ trăm năm.`,
     enabled: true,
     constant: false,
@@ -1688,7 +1688,7 @@ Do tổ chức tình báo trung lập **Thiên Cơ Các** biên soạn và phát
      + **NPC bản địa nổi sát tâm**: Tán tu hung hãn, kẻ bám đuôi sau Đấu Giá Hội, ma tu, sát thủ Hắc Thị/Ám Ảnh Điện hoặc thế lực địa phương thấy lợi động tâm.
      + **Nhân vật đại diện cho người chơi khác nổi sát tâm / đổi sát tâm đột ngột**: Đồng đạo gặp tình cờ trong rừng sâu, người tạm kết minh săn tài nguyên hoặc kẻ cùng tranh kỳ ngộ có thể **đột ngột đổi thái độ, nổi lòng tham hoặc lật mặt đánh lén đoạt bảo** khi thấy lợi ích quá lớn (công pháp hiếm, linh dược trăm năm, túi trữ vật nặng Linh Thạch) hoặc khi tâm tính/cục diện thực chiến biến đổi bất ngờ.
 3. Kỷ Luật Diễn Tả Thực Tế, Không Gà Mờ & Khóa Nhập Vai 100%:
-   - Mọi kẻ ra tay đoạt bảo lẫn mục tiêu đều có **bản năng thực chiến và cảnh giác thực tế** (dò xét khí tức, giữ khoảng cách, chọn địa hình thuận lợi, chuẩn bị phù lục/độc/trận nhỏ, biết bỏ chạy nếu gặp xương cứng) — TUYỆT ĐỐI KHÔNG viết kiểu "gà mờ" lao đầu chết uổng hay nói nhiều lộ bài.
+   - Mọi kẻ ra tay đoạt bảo lẫn mục tiêu đều có **bản năng thực chiến và cảnh giác thực tế** (dò xét khí tức, giữ khoảng cách, chọn địa hình thuận lợi, chuẩn bị phù lục/độc/trận nhỏ, biết bỏ chạy nếu gặp kẻ ngang tầm) — TUYỆT ĐỐI KHÔNG viết kiểu "gà mờ" lao đầu chết uổng hay nói nhiều lộ bài. Khi người chơi đã quyết định hạ sát, diệt khẩu hoặc đoạt bảo thì ra tay dứt khoát và thu sạch chiến lợi phẩm (KHÔNG tự ý làm mềm lòng, tha mạng hay áp đặt đạo đức hiện đại).
    - Đặt tên/đạo hiệu Hán Việt tự nhiên (nếu là nhân vật mang tên hiện đại từ hồ sơ/lore Showbiz thì tự chuyển hóa Hán Việt như \`Kim Jennie → Kim Trân Ni\`), KHÔNG bịa bạn cũ/người quen giả, TUYỆT ĐỐI CẤM nhắc tới "người chơi", "thế giới khác", "server", "game", "NPC".
    - Mọi cuộc đụng độ đoạt bảo đều gắn chặt với **phạt tử vong cực nặng** (rơi phần lớn hành trang/tài nguyên, tổn hại căn cơ/hao tổn thọ nguyên, **khóa thần thức cứng 24 giờ đời thực = 1 năm Linh Giới**), buộc nhân vật chính luôn phải cẩn trọng, giấu tài sản, đổi lộ trình và tính đường lui.`,
     enabled: true,
@@ -1735,6 +1735,7 @@ Do tổ chức tình báo trung lập **Thiên Cơ Các** biên soạn và phát
      + **(c) Phẩm cấp công pháp & tư chất / Linh Căn của MC**: Phẩm giai công pháp (\`Phàm Giai đại trà\` chậm hơn hẳn \`Hoàng Giai / Huyền Giai / Địa Giai\`), độ tinh thuần của **Linh Căn** (Đơn/Song/Tam/Tứ-Ngũ Linh Căn), **Ngộ Tính (WIS)** và **Căn Cốt**.
      + **(d) Đan dược hỗ trợ (nếu có)**: Nếu trước khi offline MC có uống hoặc chuẩn bị sẵn đan dược tụ khí/phụ trợ (VD: Tụ Khí Đan, Hoàng Long Đan, Bồi Nguyên Đan...) trong túi trữ vật, tốc độ bế quan tăng thêm rõ rệt và **trừ đúng số viên đã tiêu hao** trong \`inventory\` (có nhắc nguy cơ Đan Độc nếu dùng đan hạ phẩm quá liều).
    - Vẫn giữ chặt **trần nén chỉ số theo cảnh giới** (tuyệt đối không dùng bế quan offline để bơm số STR/AGI/VIT/INT/WIS vượt trần cảnh giới hiện tại).
+   - **Đóng khung UI Card tự động**: Bọc gọn thông báo Thiên Đạo · Bế Quan / giám định pháp bảo · công pháp vào \`:::system\`, tin truyền âm qua ngọc giản / truyền âm phù vào \`:::chat\`, cáo thị tông môn / tiên bảng vào \`:::news\` và bảng Đấu Giá Hội / giao dịch linh thạch vào \`:::dashboard\`.
 4. Thông Báo Thiên Đạo / Hệ Thống Bế Quan Ngắn Gọn Khi Vừa Online Lại:
    - Ngay đầu lượt MC vừa đăng nhập trở lại Thái Sơ Linh Giới sau một khoảng offline, AI **BẮT BUỘC hiển thị một thông báo ngắn gọn từ Thiên Đạo / Hệ Thống Bế Quan** (văn phong tu tiên súc tích) ghi rõ:
      + **Tổng thời gian đã bế quan** (thời gian thực ↔ thời gian Linh Giới quy đổi);

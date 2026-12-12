@@ -573,5 +573,8 @@ export function buildTycoonProfilePromptBlock(
     `- Chức danh / Vị thế: ${p.identityTitle || preset.defaultIdentityTitle} tại ${p.companyName || preset.defaultCompanyName}`,
     `- Quy mô tài chính khởi điểm tương ứng xuất thân: Tiền mặt khả dụng ~$${preset.defaultCashBalance.toLocaleString('en-US')} | Net Worth ~$${preset.defaultNetWorth.toLocaleString('en-US')} | Giai đoạn: ${preset.defaultStage}.`,
     '- Cấm tuyệt đối rò rỉ dữ liệu cổ trang/kiếm hiệp/showbiz/bóng đá/văn học mạng không liên quan; chỉ dùng tập đoàn, quỹ đầu tư, sàn chứng khoán, tỷ phú, sao, CLB & đội tuyển đời thật theo bối cảnh.',
+    p.mode === 'system'
+      ? '- Khung UI Card tự động: bọc bảng giao dịch M&A / danh mục đầu tư / báo cáo tài chính vào `:::dashboard`, tin kinh tế Bloomberg / WSJ / Forbes vào `:::news`, tin nhắn đối tác / thư ký vào `:::chat`, và gợi ý kèo [HỆ THỐNG DẮT MỐI] vào `:::system`.'
+      : '- Khung UI Card tự động: bọc bảng giao dịch M&A / danh mục đầu tư / báo cáo tài chính vào `:::dashboard`, tin kinh tế Bloomberg / WSJ / Forbes vào `:::news`, và tin nhắn đối tác / thư ký vào `:::chat`.',
   ].join('\n');
 }

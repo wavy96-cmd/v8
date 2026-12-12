@@ -403,7 +403,16 @@ import {
 } from './mediaMemoryManager';
 import {
   compactLongTermMemory,
+  createEmptyWorkingScratchpad,
+  hasCoreJournalContent,
+  hasWorkingScratchpadContent,
+  normalizeHierarchicalJournalState,
+  sanitizeAutoMemoryBooks,
+  sanitizeCoreJournal,
+  sanitizeDynamicNpcDossierList,
+  sanitizeLongTermShardList,
   sanitizeMemoryEntry,
+  stripVectorsFromLongTermShards,
 } from './longTermMemory';
 import {
   clampChatImageMaxDimension,
@@ -758,6 +767,13 @@ export function createDefaultMemoryConfig(
     storyClock: overrides?.storyClock
       ? normalizeStoryClock(overrides.storyClock)
       : createDefaultStoryClock(),
+    workingScratchpad: createEmptyWorkingScratchpad(0),
+    workingScratchpadByPage: {},
+    microSummaries: [],
+    macroSummaries: [],
+    journalLastSummarizedPage: 0,
+    longTermShards: [],
+    npcDossiers: [],
     ...(normalizedCultivation ? { cultivation: normalizedCultivation } : {}),
   };
 }
@@ -859,6 +875,38 @@ export function normalizeMemoryConfig(raw: unknown): MemoryManagerConfig {
       ? (rec.rollingSummary as Record<string, unknown>)
       : null;
 
+  const normalizedCoreJournal =
+    rec.coreJournal && typeof rec.coreJournal === 'object'
+      ? sanitizeCoreJournal(rec.coreJournal as Record<string, unknown>)
+      : undefined;
+  const normalizedBooks = Array.isArray(rec.memoryBooks)
+    ? sanitizeAutoMemoryBooks(rec.memoryBooks)
+    : undefined;
+  const normalizedBooksLastTurn =
+    typeof rec.memoryBooksLastTurn === 'number' &&
+    Number.isFinite(rec.memoryBooksLastTurn)
+      ? Math.max(0, Math.floor(rec.memoryBooksLastTurn))
+      : undefined;
+  const normalizedChronicleLog = Array.isArray(rec.chronicleLog)
+    ? rec.chronicleLog.map((s) => String(s || '').trim()).filter(Boolean)
+    : undefined;
+  const normalizedChronicleLastTurn =
+    typeof rec.chronicleLastSummarizedTurn === 'number' &&
+    Number.isFinite(rec.chronicleLastSummarizedTurn)
+      ? Math.max(0, Math.floor(rec.chronicleLastSummarizedTurn))
+      : undefined;
+  const hierarchical = normalizeHierarchicalJournalState(
+    rec as unknown as Partial<MemoryManagerConfig>,
+  );
+  const normalizedLongTermShards = Array.isArray(rec.longTermShards)
+    ? stripVectorsFromLongTermShards(
+        sanitizeLongTermShardList(rec.longTermShards),
+      )
+    : undefined;
+  const normalizedNpcDossiers = Array.isArray(rec.npcDossiers)
+    ? sanitizeDynamicNpcDossierList(rec.npcDossiers)
+    : undefined;
+
   const normalized: MemoryManagerConfig = {
     enabled: typeof rec.enabled === 'boolean' ? rec.enabled : base.enabled,
     autoMemory:
@@ -888,6 +936,28 @@ export function normalizeMemoryConfig(raw: unknown): MemoryManagerConfig {
           ? rsRaw.updatedAt
           : 0,
     },
+    ...(normalizedChronicleLog?.length
+      ? { chronicleLog: normalizedChronicleLog }
+      : {}),
+    ...(typeof normalizedChronicleLastTurn === 'number'
+      ? { chronicleLastSummarizedTurn: normalizedChronicleLastTurn }
+      : {}),
+    ...(normalizedCoreJournal &&
+    (hasCoreJournalContent(normalizedCoreJournal) ||
+      (normalizedCoreJournal.lastUpdatedTurn || 0) > 0)
+      ? { coreJournal: normalizedCoreJournal }
+      : {}),
+    ...(normalizedBooks?.length ? { memoryBooks: normalizedBooks } : {}),
+    ...(typeof normalizedBooksLastTurn === 'number' && normalizedBooksLastTurn > 0
+      ? { memoryBooksLastTurn: normalizedBooksLastTurn }
+      : {}),
+    workingScratchpad: hierarchical.workingScratchpad,
+    workingScratchpadByPage: hierarchical.workingScratchpadByPage,
+    microSummaries: hierarchical.microSummaries,
+    macroSummaries: hierarchical.macroSummaries,
+    journalLastSummarizedPage: hierarchical.journalLastSummarizedPage,
+    longTermShards: normalizedLongTermShards || [],
+    npcDossiers: normalizedNpcDossiers || [],
     storyClock: normalizeStoryClock(rec.storyClock),
     ...(rec.cultivation
       ? { cultivation: normalizeCultivationProfile(rec.cultivation) }

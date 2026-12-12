@@ -13,6 +13,11 @@ import {
   inferStoryClockFromLegacyTurns,
   normalizeStoryClock,
 } from './storyClock';
+import {
+  reindexNpcDossiersOnPageDelete,
+  rollbackHierarchicalJournalToPage,
+  rollbackNpcDossiersToPage,
+} from './longTermMemory';
 
 /**
  * Clamp any page index cleanly into [0, Math.max(0, turnCount - 1)].
@@ -227,12 +232,47 @@ export function reindexMemoryOnTurnDelete(
     }
   }
 
+  // 5. Hierarchical Rolling Journal & Working Scratchpad: roll back cleanly if deleted turn falls inside summarized range
+  const rolledJournal = rollbackHierarchicalJournalToPage(
+    memory,
+    Math.min(safeCount, deletedIndex),
+  );
+  const safePadAtCount =
+    safeCount === 0
+      ? rolledJournal.workingScratchpad
+      : memory.workingScratchpadByPage?.[safeCount] ||
+        rolledJournal.workingScratchpad;
+  const deletedPageNum = deletedIndex + 1;
+  const nextLongTermShards = Array.isArray(memory.longTermShards)
+    ? safeCount === 0
+      ? []
+      : memory.longTermShards
+          .filter((s) => s.pageNumber !== deletedPageNum && s.pageNumber <= safeCount + 1)
+          .map((s) =>
+            s.pageNumber > deletedPageNum
+              ? { ...s, pageNumber: s.pageNumber - 1 }
+              : s,
+          )
+    : undefined;
+  const nextNpcDossiers = Array.isArray(memory.npcDossiers)
+    ? safeCount === 0
+      ? []
+      : reindexNpcDossiersOnPageDelete(memory.npcDossiers, deletedPageNum)
+    : undefined;
+
   return {
     ...memory,
     entries: nextEntries,
     characterStates: nextCharStates,
     storyClock: nextStoryClock,
     rollingSummary: nextRolling,
+    workingScratchpad: safePadAtCount,
+    workingScratchpadByPage: rolledJournal.workingScratchpadByPage,
+    microSummaries: rolledJournal.microSummaries,
+    macroSummaries: rolledJournal.macroSummaries,
+    journalLastSummarizedPage: rolledJournal.journalLastSummarizedPage,
+    ...(nextLongTermShards ? { longTermShards: nextLongTermShards } : {}),
+    ...(nextNpcDossiers ? { npcDossiers: nextNpcDossiers } : {}),
   };
 }
 
@@ -509,12 +549,50 @@ export function truncateMemoryFromTurn(
     };
   }
 
+  // 5. Hierarchical Rolling Journal, Working Scratchpad, Auto Memory Books, Long-Term Shards & Dynamic NPC Dossiers rollback to page N-1 (`safeCount`)
+  const rolledJournal = rollbackHierarchicalJournalToPage(memory, safeCount);
+  const nextMemoryBooks = Array.isArray(memory.memoryBooks)
+    ? memory.memoryBooks.filter(
+        (b) => typeof b.turnIndex !== 'number' || b.turnIndex < safeCount,
+      )
+    : undefined;
+  const nextMemoryBooksLastTurn =
+    typeof memory.memoryBooksLastTurn === 'number'
+      ? Math.min(memory.memoryBooksLastTurn, safeCount)
+      : undefined;
+  const nextCoreJournal =
+    memory.coreJournal && (memory.coreJournal.lastUpdatedTurn || 0) > safeCount
+      ? {
+          ...memory.coreJournal,
+          lastUpdatedTurn: safeCount,
+          updatedAt: Date.now(),
+        }
+      : memory.coreJournal;
+  const nextLongTermShards = Array.isArray(memory.longTermShards)
+    ? memory.longTermShards.filter((s) => s.pageNumber <= safeCount)
+    : undefined;
+  const nextNpcDossiers = Array.isArray(memory.npcDossiers)
+    ? rollbackNpcDossiersToPage(memory.npcDossiers, safeCount)
+    : undefined;
+
   return {
     ...memory,
     entries: nextEntries,
     characterStates: nextCharStates,
     storyClock: nextStoryClock,
     rollingSummary: nextRolling,
+    ...(nextCoreJournal ? { coreJournal: nextCoreJournal } : {}),
+    ...(nextMemoryBooks ? { memoryBooks: nextMemoryBooks } : {}),
+    ...(typeof nextMemoryBooksLastTurn === 'number'
+      ? { memoryBooksLastTurn: nextMemoryBooksLastTurn }
+      : {}),
+    workingScratchpad: rolledJournal.workingScratchpad,
+    workingScratchpadByPage: rolledJournal.workingScratchpadByPage,
+    microSummaries: rolledJournal.microSummaries,
+    macroSummaries: rolledJournal.macroSummaries,
+    journalLastSummarizedPage: rolledJournal.journalLastSummarizedPage,
+    ...(nextLongTermShards ? { longTermShards: nextLongTermShards } : {}),
+    ...(nextNpcDossiers ? { npcDossiers: nextNpcDossiers } : {}),
   };
 }
 

@@ -5948,6 +5948,46 @@ export interface AutoMemoryBookEntry {
   updatedAt?: number;
 }
 
+export interface WorkingScratchpadState {
+  /** Vị trí & trạng thái hiện tại của nhân vật chính (luôn giữ cố định cả khi cắt cảnh sang NPC khác) */
+  mcLocationAndStatus?: string;
+  /** a) Mục tiêu ngay trước mắt */
+  immediateGoal: string;
+  /** b) Các NPC đang có mặt trực tiếp tại hiện trường */
+  presentNpcs: string[];
+  /** c) Vật phẩm / vũ khí vừa rút ra hoặc thay đổi */
+  activeItems: string[];
+  /** d) Lời hứa / kèo vừa chốt */
+  activePromises: string[];
+  /** Mốc trang (1-based) gần nhất đã cập nhật bảng nháp này */
+  lastTurnNumber?: number;
+  updatedAt?: number;
+}
+
+export interface MicroJournalEntry {
+  id: string;
+  /** Mốc trang (1-based, bao gồm cả 2 đầu) */
+  fromPage: number;
+  toPage: number;
+  /** 3-4 gạch đầu dòng: Sự kiện cốt lõi, Biến động quan hệ NPC, Chiến lợi phẩm/Tổn thất, Manh mối mới */
+  bullets: string[];
+  createdAt?: number;
+}
+
+export interface MacroJournalEntry {
+  id: string;
+  chapterIndex: number;
+  /** Mốc trang (1-based, bao gồm cả 2 đầu) của cụm 25 trang */
+  fromPage: number;
+  toPage: number;
+  title: string;
+  /** Tóm tắt chương (tối đa 150-200 chữ) */
+  summary: string;
+  /** Lưu nguyên bản 5 khối Micro đã gộp để khôi phục chính xác không mất dữ liệu khi xóa/quay ngược trang */
+  sourceMicros?: MicroJournalEntry[];
+  createdAt?: number;
+}
+
 export interface StoryClockState {
   enabled: boolean;
   autoAdvance: boolean;
@@ -6259,6 +6299,53 @@ export interface CultivationProfile {
   lastUpdatedAt?: number;
 }
 
+export type LongTermShardImportance = 1 | 2 | 3 | 4 | 5;
+
+export interface LongTermMemoryShard {
+  id: string;
+  sessionId: string;
+  /** 1-based page number where this memory shard was recorded */
+  pageNumber: number;
+  /** 2-3 concise sentences preserving core event, clues, and relationships */
+  content: string;
+  location?: string;
+  npcs?: string[];
+  /** Proper nouns, rare items, techniques, organizations, or clues */
+  keywords?: string[];
+  /** 1 (minor) to 5 (pivotal) */
+  importance: LongTermShardImportance;
+  /** Optional embedding vector stored in IndexedDB (omitted when exporting slots/JSON) */
+  vector?: number[];
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface NpcDossierSnapshot {
+  pageNumber: number;
+  latestImpression: string;
+  activeGoalOrSecret: string;
+  resources?: string;
+  location?: string;
+}
+
+export interface DynamicNpcDossier {
+  id: string;
+  name: string;
+  /** 1 concise sentence/phrase about latest attitude or impression toward MC */
+  latestImpression: string;
+  /** 1 concise sentence/phrase about active personal goal or secret */
+  activeGoalOrSecret: string;
+  /** Tài sản & vật tư thực tế hiện có của NPC */
+  resources?: string;
+  /** Vị trí địa lý hiện tại (Vùng/Châu lục + Địa điểm cụ thể) */
+  location?: string;
+  /** 1-based page number when this NPC was last seen or updated */
+  lastSeenPage: number;
+  updatedAt: number;
+  /** Page-level snapshots for deterministic rollback on delete/redo/edit-truncate */
+  snapshotsByPage?: NpcDossierSnapshot[];
+}
+
 export interface MemoryManagerConfig {
   enabled: boolean;
   autoMemory: boolean;
@@ -6277,6 +6364,20 @@ export interface MemoryManagerConfig {
   memoryBooks?: AutoMemoryBookEntry[];
   /** Mốc lượt cũ nhất đã trích xuất xong sang Auto Memory Books */
   memoryBooksLastTurn?: number;
+  /** Trí nhớ ngắn hạn (Working Scratchpad ~150 từ) ghim ngay trước lượt hiện tại */
+  workingScratchpad?: WorkingScratchpadState;
+  /** Snapshot Working Scratchpad theo số trang (1-based) để khôi phục chính xác khi xóa/sửa trang */
+  workingScratchpadByPage?: Record<number, WorkingScratchpadState>;
+  /** Sổ Nhật Ký 5 trang (Cấp 1: các lô 5 trang ngoài cửa sổ gần nhất chưa gộp chương) */
+  microSummaries?: MicroJournalEntry[];
+  /** Tóm Tắt Chương 25 trang (Cấp 2: mỗi 5 khối micro tự gộp thành 1 chương 150-200 chữ) */
+  macroSummaries?: MacroJournalEntry[];
+  /** Số trang (1-based) gần nhất đã được nén vào microSummaries/macroSummaries */
+  journalLastSummarizedPage?: number;
+  /** Bản sao gọn nhẹ không chứa vector của Kho Ký ức Dài hạn để đóng gói vào Save Slot & JSON */
+  longTermShards?: LongTermMemoryShard[];
+  /** Hồ sơ NPC động (ấn tượng mới nhất, mục tiêu/bí mật đang theo đuổi, snapshot theo trang) */
+  npcDossiers?: DynamicNpcDossier[];
   storyClock?: StoryClockState;
   cultivation?: CultivationProfile;
 }

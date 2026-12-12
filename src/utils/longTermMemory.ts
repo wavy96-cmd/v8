@@ -2,13 +2,20 @@ import type {
   AutoMemoryBookEntry,
   CharacterStateSnapshot,
   CoreJournalState,
+  DynamicNpcDossier,
+  LongTermMemoryShard,
+  LongTermShardImportance,
+  MacroJournalEntry,
   MemoryArcStatus,
   MemoryEntry,
   MemoryEntryCategory,
   MemoryEntrySource,
   MemoryImportance,
   MemoryManagerConfig,
+  MicroJournalEntry,
+  NpcDossierSnapshot,
   Turn,
+  WorkingScratchpadState,
 } from '../types/ark';
 import {
   cleanAndDeduplicateCharacterStates,
@@ -68,21 +75,221 @@ function trimClean(text: string, maxLen: number): string {
     .trim();
   if (clean.length <= maxLen) return clean;
   const sliced = clean.slice(0, maxLen);
-  const lastPunct = Math.max(
+  const lastSentencePunct = Math.max(
     sliced.lastIndexOf('. '),
-    sliced.lastIndexOf('; '),
     sliced.lastIndexOf('! '),
     sliced.lastIndexOf('? '),
+    sliced.lastIndexOf('… '),
+  );
+  if (lastSentencePunct >= Math.floor(maxLen * 0.45)) {
+    return sliced.slice(0, lastSentencePunct + 1).trim();
+  }
+  const rest = clean.slice(maxLen, maxLen + 220);
+  const nextPunct = rest.search(/[.!?…](?:\s|$)/);
+  if (nextPunct >= 0) {
+    return clean.slice(0, maxLen + nextPunct + 1).trim();
+  }
+  const lastSoftPunct = Math.max(
+    sliced.lastIndexOf('; '),
     sliced.lastIndexOf(', '),
   );
-  if (lastPunct >= Math.floor(maxLen * 0.58)) {
-    return sliced.slice(0, lastPunct + 1).trim();
+  if (lastSoftPunct >= Math.floor(maxLen * 0.58)) {
+    return sliced.slice(0, lastSoftPunct + 1).trim();
   }
   const lastSpace = sliced.lastIndexOf(' ');
   return (lastSpace >= Math.floor(maxLen * 0.65)
     ? sliced.slice(0, lastSpace)
     : sliced
   ).trim();
+}
+
+function trimCleanMultiline(text: string, maxLen: number): string {
+  const normalized = String(text || '')
+    .replace(/\r\n?/g, '\n')
+    .replace(/[ \t]+/g, ' ')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+  if (normalized.length <= maxLen) return normalized;
+  const sliced = normalized.slice(0, maxLen);
+  const lastSentencePunct = Math.max(
+    sliced.lastIndexOf('. '),
+    sliced.lastIndexOf('.\n'),
+    sliced.lastIndexOf('! '),
+    sliced.lastIndexOf('!\n'),
+    sliced.lastIndexOf('? '),
+    sliced.lastIndexOf('?\n'),
+    sliced.lastIndexOf('… '),
+    sliced.lastIndexOf('…\n'),
+  );
+  if (lastSentencePunct >= Math.floor(maxLen * 0.45)) {
+    return sliced.slice(0, lastSentencePunct + 1).trim();
+  }
+  const rest = normalized.slice(maxLen, maxLen + 260);
+  const nextPunct = rest.search(/[.!?…](?:\s|$)/);
+  if (nextPunct >= 0) {
+    return normalized.slice(0, maxLen + nextPunct + 1).trim();
+  }
+  const lastSpace = sliced.lastIndexOf(' ');
+  return (lastSpace >= Math.floor(maxLen * 0.65)
+    ? sliced.slice(0, lastSpace)
+    : sliced
+  ).trim();
+}
+
+const COMMON_CAPITALIZED_STARTERS = new Set([
+  'hanh', 'dong', 'dien', 'bien', 'trang', 'chuong', 'tuyen', 'nhan', 'vat',
+  'chinh', 'phu', 'canh', 'cat', 'goc', 'nhin', 'the', 'gioi', 'song',
+  'khi', 'luc', 'sau', 'truoc', 'trong', 'ngoai', 'tren', 'duoi', 'giua',
+  'neu', 'boi', 'vi', 'voi', 'cua', 'tai', 'ben', 'phia', 'sang', 'qua',
+  'han', 'nang', 'anh', 'co', 'toi', 'ta', 'nguoi', 'chang', 'no', 'ho',
+  'moi', 'mot', 'hai', 'ba', 'bon', 'nam', 'nhung', 'cac', 'day', 'do',
+  'kia', 'nay', 'va', 'roi', 'nhung', 'tuy', 'con', 'cung', 'van', 'da',
+  'dang', 'se', 'phai', 'can', 'muon', 'thay', 'nghe', 'nhin', 'buoc',
+  'noi', 'cuoi', 'hoi', 'dap', 'khong', 'chua', 'tung', 'theo', 'vua',
+  'tu', 'den', 've', 'lai', 'thi', 'ma', 'cho', 'de', 'lam', 'di', 'rat',
+  'qua', 'that', 'khe', 'nhe', 'lang', 'bong', 'chot', 'ngay', 'lap', 'tuc',
+  'tiep', 'tuc', 'bat', 'dau', 'ket', 'thuc', 'xuat', 'hien', 'chuyen',
+  'dung', 'ngoi', 'quay', 'mo', 'dong', 'lay', 'cam', 'rut', 'tra', 'ban',
+  'tien', 'hanh', 'hien', 'nay', 'hom', 'dem', 'chieu', 'trua', 'mai',
+]);
+
+const BLOCKED_GARBAGE_KEYWORDS = new Set([
+  'nghiep',
+  'that nghiep',
+  'nghe nghiep',
+  'than phan',
+  'chuc nghiep',
+  'cong viec',
+  'khong ro',
+  'chua ro',
+  'khong ro dia diem',
+  'chua xac dinh',
+  'dia diem',
+  'vi tri',
+  'khong co',
+]);
+
+function isValidProperKeywordCandidate(raw: string): boolean {
+  const clean = String(raw || '').replace(/\s+/g, ' ').trim();
+  if (clean.length < 2 || clean.length > 48) return false;
+  if (/^\d+$/.test(clean)) return false;
+  const norm = normalizeMemoryTextKey(clean);
+  if (!norm || norm.length < 2) return false;
+  if (BLOCKED_GARBAGE_KEYWORDS.has(norm)) return false;
+  const tokens = norm.split(' ').filter(Boolean);
+  if (!tokens.length) return false;
+  if (
+    tokens.every(
+      (t) =>
+        BLOCKED_GARBAGE_KEYWORDS.has(t) ||
+        COMMON_CAPITALIZED_STARTERS.has(t) ||
+        STOP_WORDS.has(t),
+    )
+  ) {
+    return false;
+  }
+
+  // Reject single unaccented lowercase words or common filler words
+  const hasSpaces = clean.includes(' ');
+  const startsUpper = /^\p{Lu}/u.test(clean);
+  const hasMixedUpper = /\p{Lu}/u.test(clean.slice(1));
+  if (!hasSpaces) {
+    if (!startsUpper && !hasMixedUpper) return false;
+    if (COMMON_CAPITALIZED_STARTERS.has(tokens[0]) || STOP_WORDS.has(tokens[0])) {
+      return false;
+    }
+    return clean.length >= 3;
+  }
+
+  // For multi-word phrases, ensure not every word is a generic starter/stopword
+  const meaningfulTokens = tokens.filter(
+    (t) =>
+      !COMMON_CAPITALIZED_STARTERS.has(t) &&
+      !STOP_WORDS.has(t) &&
+      !BLOCKED_GARBAGE_KEYWORDS.has(t),
+  );
+  if (meaningfulTokens.length === 0) return false;
+  // Require at least one capitalized word in multi-word phrases
+  if (!/\p{Lu}/u.test(clean)) return false;
+  return true;
+}
+
+export function extractProperNounKeywords(
+  text: string,
+  entities?: string[],
+  maxKeywords = 5,
+): string[] {
+  const results: string[] = [];
+  const seen = new Set<string>();
+  const pushCandidate = (raw: string) => {
+    const clean = String(raw || '')
+      .replace(/^#/, '')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, 48);
+    if (!isValidProperKeywordCandidate(clean)) return;
+    const norm = normalizeMemoryTextKey(clean);
+    if (!norm || seen.has(norm)) return;
+    seen.add(norm);
+    results.push(clean);
+  };
+
+  for (const ent of entities || []) {
+    pushCandidate(ent);
+    if (results.length >= maxKeywords) return results;
+  }
+
+  const cleanedText = String(text || '')
+    .replace(/\[(?:Tuyến NPC|Trang|Chương|Thế giới song song)[^\]]*\]/gi, ' ')
+    .replace(/(?:^|\n|\s)(?:Hành động(?:\s+người\s+chơi)?|Diễn biến|Nhân vật|Địa điểm)\s*:/gi, ' ')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  // 1) Multi-word capitalized proper noun phrases (names, sects, places, techniques, artifacts)
+  const multiWordMatches =
+    cleanedText.match(
+      /\b\p{Lu}[\p{L}0-9'_-]{1,20}(?:\s+\p{Lu}[\p{L}0-9'_-]{1,20}){1,4}\b/gu,
+    ) || [];
+  for (const rawPhrase of multiWordMatches) {
+    const words = rawPhrase.trim().split(/\s+/);
+    while (words.length > 1) {
+      const firstRawLower = words[0].trim().toLowerCase();
+      const firstNorm = normalizeMemoryTextKey(words[0]);
+      if (
+        firstRawLower !== 'thất' &&
+        (COMMON_CAPITALIZED_STARTERS.has(firstNorm) || STOP_WORDS.has(firstNorm))
+      ) {
+        words.shift();
+      } else {
+        break;
+      }
+    }
+    if (words.length >= 2) {
+      pushCandidate(words.join(' '));
+    } else if (words.length === 1) {
+      pushCandidate(words[0]);
+    }
+    if (results.length >= maxKeywords) return results;
+  }
+
+  // 2) Single proper nouns appearing mid-sentence (not right after sentence punctuation)
+  const midSentenceMatches =
+    cleanedText.match(
+      /(?<=[^\n.!?:;…]\s)\b\p{Lu}[\p{L}0-9'_-]{2,22}\b/gu,
+    ) || [];
+  for (const word of midSentenceMatches) {
+    const norm = normalizeMemoryTextKey(word);
+    // Skip if already covered as part of a multi-word proper noun phrase
+    const coveredByPhrase = results.some((r) =>
+      ` ${normalizeMemoryTextKey(r)} `.includes(` ${norm} `),
+    );
+    if (coveredByPhrase) continue;
+    pushCandidate(word);
+    if (results.length >= maxKeywords) return results;
+  }
+
+  return results.slice(0, maxKeywords);
 }
 
 function tokenizeKeywords(text: string): string[] {
@@ -106,8 +313,97 @@ export function extractMemoryKeywords(
   content: string,
   entities?: string[],
 ): string[] {
-  const combined = [title, content, ...(entities || [])].join(' ');
-  return tokenizeKeywords(combined).slice(0, MAX_KEYWORDS_PER_ENTRY);
+  return extractProperNounKeywords(
+    [title, content].filter(Boolean).join(' '),
+    entities,
+    5,
+  );
+}
+
+export function countWordsForMemory(text: string): number {
+  const clean = String(text || '')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!clean) return 0;
+  return clean.split(' ').filter(Boolean).length;
+}
+
+export function resolveTargetShardRangeForPage(text: string): {
+  wordCount: number;
+  minShards: number;
+  maxShards: number;
+} {
+  const wordCount = countWordsForMemory(text);
+  if (wordCount >= 1500) {
+    return { wordCount, minShards: 3, maxShards: 4 };
+  }
+  return { wordCount, minShards: 2, maxShards: 2 };
+}
+
+export function extractCompleteSentencesBlock(
+  rawText: string,
+  minChars = 400,
+  maxChars = 620,
+): string {
+  const cleaned = String(rawText || '')
+    .replace(/<(scene_audit|lk_cot|lk_mind|wave_mind|lk_parallel|wave_parallel|UpdateVariable|mvu_state|lk_choices|visual_memory|story_image_prompts)\b[^>]*>[\s\S]*?<\/\1>/gi, ' ')
+    .replace(/\[Thế giới song song\][\s\S]*$/i, ' ')
+    .replace(/(?:^|\n)\s*[🎮⛰️📊🗡️🛡️👥💰🎒📍][^\n]*$/gm, ' ')
+    .replace(/(?:^|\n|\s)(?:Hành động(?:\s+người\s+chơi)?|Diễn biến)\s*:\s*/gi, ' ')
+    .replace(/```[\s\S]*?```/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!cleaned) return '';
+
+  const sentences = cleaned
+    .split(/(?<=[.!?…]["”’»)]*)\s+/)
+    .map((s) => s.trim())
+    .filter((s) => s.length >= 12);
+
+  if (!sentences.length) {
+    const hardLimit = Math.min(cleaned.length, maxChars + 220);
+    const punctIdx = cleaned.slice(Math.min(minChars, hardLimit)).search(/[.!?…]/);
+    if (punctIdx >= 0) {
+      const endIdx = Math.min(minChars, hardLimit) + punctIdx + 1;
+      return cleaned.slice(0, endIdx).trim();
+    }
+    const base = trimClean(cleaned, maxChars);
+    return /[.!?…]$/.test(base) ? base : `${base}.`;
+  }
+
+  let acc = '';
+  for (const s of sentences) {
+    const next = acc ? `${acc} ${s}` : s;
+    if (next.length <= maxChars) {
+      acc = next;
+      if (acc.length >= minChars) {
+        // Keep adding only if another sentence fits cleanly within maxChars
+        continue;
+      }
+    } else if (!acc || acc.length < Math.floor(minChars * 0.72)) {
+      // Allow completing the current sentence up to maxChars + 220 so we never truncate mid-sentence
+      if (next.length <= maxChars + 220) {
+        acc = next;
+      }
+      break;
+    } else {
+      break;
+    }
+  }
+
+  if (!acc) {
+    acc = sentences[0].slice(0, maxChars + 220).trim();
+  }
+  if (!/[.!?…]["”’»)]*$/.test(acc)) {
+    const lastPunct = Math.max(acc.lastIndexOf('.'), acc.lastIndexOf('!'), acc.lastIndexOf('?'));
+    if (lastPunct >= Math.floor(acc.length * 0.5)) {
+      acc = acc.slice(0, lastPunct + 1).trim();
+    } else {
+      acc = `${acc}.`;
+    }
+  }
+  return acc;
 }
 
 export function sanitizeEntityList(
@@ -226,7 +522,7 @@ export function sanitizeMemoryEntry(
     Array.isArray(entry.keywords) && entry.keywords.length > 0
       ? entry.keywords
           .map((k) => normalizeMemoryTextKey(k))
-          .filter((k) => k.length >= 2)
+          .filter((k) => k.length >= 2 && !BLOCKED_GARBAGE_KEYWORDS.has(k))
           .slice(0, MAX_KEYWORDS_PER_ENTRY)
       : extractMemoryKeywords(
           `${arc} ${title}`,
@@ -785,7 +1081,7 @@ export function compactLongTermMemory(
   const dedupedStates = cleanedStates
     .map((st) => ({
       ...st,
-      location: trimClean(st.location || '', 90),
+      location: sanitizeMemoryLocation(st.location, 90),
       mood: trimClean(st.mood || '', 72),
       status: trimClean(st.status || '', 140),
     }))
@@ -796,6 +1092,13 @@ export function compactLongTermMemory(
   const nextStates = dedupedStates.slice(0, MAX_CHARACTER_STATES);
   const prunedStates = Math.max(0, rawStates.length - nextStates.length);
 
+  const normalizedJournal = normalizeHierarchicalJournalState(memory);
+  const compactShards = Array.isArray(memory.longTermShards)
+    ? stripVectorsFromLongTermShards(sanitizeLongTermShardList(memory.longTermShards))
+    : [];
+  const cleanDossiers = Array.isArray(memory.npcDossiers)
+    ? sanitizeDynamicNpcDossierList(memory.npcDossiers)
+    : [];
   const nextMemory: MemoryManagerConfig = {
     ...memory,
     entries: finalEntries,
@@ -804,6 +1107,23 @@ export function compactLongTermMemory(
       ...memory.rollingSummary,
       content: nextSummaryContent,
     },
+    ...(normalizedJournal.workingScratchpad
+      ? { workingScratchpad: normalizedJournal.workingScratchpad }
+      : {}),
+    ...(normalizedJournal.workingScratchpadByPage
+      ? { workingScratchpadByPage: normalizedJournal.workingScratchpadByPage }
+      : {}),
+    ...(normalizedJournal.microSummaries
+      ? { microSummaries: normalizedJournal.microSummaries }
+      : {}),
+    ...(normalizedJournal.macroSummaries
+      ? { macroSummaries: normalizedJournal.macroSummaries }
+      : {}),
+    ...(typeof normalizedJournal.journalLastSummarizedPage === 'number'
+      ? { journalLastSummarizedPage: normalizedJournal.journalLastSummarizedPage }
+      : {}),
+    ...(compactShards.length > 0 ? { longTermShards: compactShards } : {}),
+    ...(cleanDossiers.length > 0 ? { npcDossiers: cleanDossiers } : {}),
   };
 
   const afterBytes = estimateMemoryFootprintBytes(nextMemory);
@@ -1661,10 +1981,13 @@ export interface VectorMemorySearchHit {
 
 const VECTOR_RAG_DB_NAME = 'ark_lite_vector_rag_v1';
 const VECTOR_RAG_STORE_NAME = 'vectors';
-const VECTOR_RAG_DB_VERSION = 1;
+const LONG_TERM_MEMORIES_STORE_NAME = 'longTermMemories';
+const VECTOR_RAG_DB_VERSION = 2;
 const MAX_VECTORS_PER_SESSION = 240;
+const MAX_LONG_TERM_SHARDS_PER_SESSION = 480;
 
 const memoryFallbackVectorStore = new Map<string, VectorMemoryRecord>();
+const memoryFallbackLongTermStore = new Map<string, LongTermMemoryShard>();
 
 export function cosineSimilarity(a: number[], b: number[]): number {
   if (!Array.isArray(a) || !Array.isArray(b) || a.length === 0 || a.length !== b.length) {
@@ -1710,15 +2033,42 @@ function openVectorRagDatabase(): Promise<IDBDatabase | null> {
     try {
       const req = indexedDB.open(VECTOR_RAG_DB_NAME, VECTOR_RAG_DB_VERSION);
       req.onupgradeneeded = () => {
-        const db = req.result;
-        if (!db.objectStoreNames.contains(VECTOR_RAG_STORE_NAME)) {
-          const store = db.createObjectStore(VECTOR_RAG_STORE_NAME, {
-            keyPath: 'id',
-          });
-          store.createIndex('sessionKey', 'sessionKey', { unique: false });
+        try {
+          const db = req.result;
+          if (!db.objectStoreNames.contains(VECTOR_RAG_STORE_NAME)) {
+            const store = db.createObjectStore(VECTOR_RAG_STORE_NAME, {
+              keyPath: 'id',
+            });
+            store.createIndex('sessionKey', 'sessionKey', { unique: false });
+          }
+          if (!db.objectStoreNames.contains(LONG_TERM_MEMORIES_STORE_NAME)) {
+            const ltStore = db.createObjectStore(LONG_TERM_MEMORIES_STORE_NAME, {
+              keyPath: 'id',
+            });
+            ltStore.createIndex('sessionId', 'sessionId', { unique: false });
+            ltStore.createIndex('session_page', ['sessionId', 'pageNumber'], {
+              unique: false,
+            });
+          }
+        } catch {
+          // Keep upgrade non-fatal and preserve existing stores
         }
       };
-      req.onsuccess = () => resolve(req.result);
+      req.onsuccess = () => {
+        const db = req.result;
+        try {
+          db.onversionchange = () => {
+            try {
+              db.close();
+            } catch {
+              // ignore close errors
+            }
+          };
+        } catch {
+          // ignore
+        }
+        resolve(db);
+      };
       req.onerror = () => resolve(null);
       req.onblocked = () => resolve(null);
     } catch {
@@ -1889,6 +2239,1907 @@ export function buildVectorRagPromptBlock(hits: VectorMemorySearchHit[]): string
 }
 
 // ============================================================================
+// TIER 1 & 2: WORKING SCRATCHPAD & HIERARCHICAL ROLLING JOURNAL (5 -> 25 PAGES)
+// ============================================================================
+
+export const WORKING_SCRATCHPAD_MAX_NPCS = 8;
+export const WORKING_SCRATCHPAD_MAX_ITEMS = 8;
+export const WORKING_SCRATCHPAD_MAX_PROMISES = 6;
+export const MAX_SCRATCHPAD_SNAPSHOT_PAGES = 80;
+export const MICRO_JOURNAL_BATCH_PAGES = 5;
+export const MACRO_JOURNAL_MERGE_BATCH = 5; // 5 micro batches = 25 pages / chapter
+export const MAX_JOURNAL_PROMPT_CHARS = 9500; // Expanded budget for 350-500 word chapters & 4-6 multi-sentence micro bullets
+
+export function createEmptyWorkingScratchpad(
+  lastTurnNumber = 0,
+): WorkingScratchpadState {
+  return {
+    mcLocationAndStatus: '',
+    immediateGoal: '',
+    presentNpcs: [],
+    activeItems: [],
+    activePromises: [],
+    lastTurnNumber: Math.max(0, Math.floor(lastTurnNumber || 0)),
+    updatedAt: 0,
+  };
+}
+
+function sanitizeScratchpadShortList(
+  raw: unknown,
+  maxItems: number,
+  maxChars = 110,
+): string[] {
+  if (!Array.isArray(raw)) return [];
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const item of raw) {
+    const clean = trimClean(String(item || ''), maxChars);
+    if (clean.length < 2) continue;
+    const key = normalizeMemoryTextKey(clean);
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    out.push(clean);
+    if (out.length >= maxItems) break;
+  }
+  return out;
+}
+
+export function sanitizeWorkingScratchpad(
+  raw?: Partial<WorkingScratchpadState> | null,
+): WorkingScratchpadState {
+  if (!raw || typeof raw !== 'object') {
+    return createEmptyWorkingScratchpad(0);
+  }
+  const mcLocationAndStatus = trimClean(
+    String(raw.mcLocationAndStatus || ''),
+    240,
+  );
+  const immediateGoal = trimClean(String(raw.immediateGoal || ''), 240);
+  const presentNpcs = sanitizeScratchpadShortList(
+    raw.presentNpcs,
+    WORKING_SCRATCHPAD_MAX_NPCS,
+    72,
+  );
+  const activeItems = sanitizeScratchpadShortList(
+    raw.activeItems,
+    WORKING_SCRATCHPAD_MAX_ITEMS,
+    110,
+  );
+  const activePromises = sanitizeScratchpadShortList(
+    raw.activePromises,
+    WORKING_SCRATCHPAD_MAX_PROMISES,
+    150,
+  );
+  const lastTurnNumber =
+    typeof raw.lastTurnNumber === 'number' && Number.isFinite(raw.lastTurnNumber)
+      ? Math.max(0, Math.floor(raw.lastTurnNumber))
+      : 0;
+  const updatedAt =
+    typeof raw.updatedAt === 'number' && Number.isFinite(raw.updatedAt)
+      ? raw.updatedAt
+      : 0;
+  return {
+    mcLocationAndStatus,
+    immediateGoal,
+    presentNpcs,
+    activeItems,
+    activePromises,
+    lastTurnNumber,
+    updatedAt,
+  };
+}
+
+export function hasWorkingScratchpadContent(
+  pad?: Partial<WorkingScratchpadState> | null,
+): boolean {
+  if (!pad) return false;
+  return Boolean(
+    (pad.mcLocationAndStatus && pad.mcLocationAndStatus.trim().length > 0) ||
+      (pad.immediateGoal && pad.immediateGoal.trim().length > 0) ||
+      (pad.presentNpcs && pad.presentNpcs.length > 0) ||
+      (pad.activeItems && pad.activeItems.length > 0) ||
+      (pad.activePromises && pad.activePromises.length > 0),
+  );
+}
+
+export function sanitizeWorkingScratchpadByPage(
+  raw: unknown,
+): Record<number, WorkingScratchpadState> {
+  if (!raw || typeof raw !== 'object') return {};
+  const entries = Object.entries(raw as Record<string, unknown>)
+    .map(([k, v]) => {
+      const pageNum = Math.floor(Number(k));
+      if (!Number.isFinite(pageNum) || pageNum < 1) return null;
+      if (!v || typeof v !== 'object') return null;
+      const cleanPad = sanitizeWorkingScratchpad({
+        ...(v as Partial<WorkingScratchpadState>),
+        lastTurnNumber: pageNum,
+      });
+      return [pageNum, cleanPad] as const;
+    })
+    .filter((pair): pair is readonly [number, WorkingScratchpadState] =>
+      Boolean(pair),
+    )
+    .sort((a, b) => a[0] - b[0]);
+
+  const trimmed =
+    entries.length > MAX_SCRATCHPAD_SNAPSHOT_PAGES
+      ? entries.slice(-MAX_SCRATCHPAD_SNAPSHOT_PAGES)
+      : entries;
+  const out: Record<number, WorkingScratchpadState> = {};
+  for (const [pageNum, pad] of trimmed) {
+    out[pageNum] = pad;
+  }
+  return out;
+}
+
+export function sanitizeMicroJournalEntry(
+  raw: Partial<MicroJournalEntry> | null | undefined,
+  fallbackIdx = 0,
+): MicroJournalEntry | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const fromPage =
+    typeof raw.fromPage === 'number' && Number.isFinite(raw.fromPage)
+      ? Math.max(1, Math.floor(raw.fromPage))
+      : 0;
+  const toPage =
+    typeof raw.toPage === 'number' && Number.isFinite(raw.toPage)
+      ? Math.max(fromPage || 1, Math.floor(raw.toPage))
+      : 0;
+  if (!fromPage || !toPage) return null;
+
+  const bullets = sanitizeScratchpadShortList(raw.bullets, 6, 680);
+  if (!bullets.length) return null;
+
+  return {
+    id:
+      String(raw.id || '').trim() ||
+      `micro_${fromPage}_${toPage}_${fallbackIdx}`,
+    fromPage,
+    toPage,
+    bullets,
+    createdAt:
+      typeof raw.createdAt === 'number' && Number.isFinite(raw.createdAt)
+        ? raw.createdAt
+        : Date.now(),
+  };
+}
+
+export function sanitizeMicroJournalList(raw: unknown): MicroJournalEntry[] {
+  if (!Array.isArray(raw)) return [];
+  const byRange = new Map<string, MicroJournalEntry>();
+  for (let i = 0; i < raw.length; i += 1) {
+    const clean = sanitizeMicroJournalEntry(
+      raw[i] as Partial<MicroJournalEntry>,
+      i,
+    );
+    if (!clean) continue;
+    const rangeKey = `${clean.fromPage}-${clean.toPage}`;
+    const prev = byRange.get(rangeKey);
+    if (!prev || (clean.createdAt || 0) >= (prev.createdAt || 0)) {
+      byRange.set(rangeKey, clean);
+    }
+  }
+  return Array.from(byRange.values()).sort((a, b) => a.fromPage - b.fromPage);
+}
+
+export function sanitizeMacroJournalEntry(
+  raw: Partial<MacroJournalEntry> | null | undefined,
+  fallbackIdx = 0,
+): MacroJournalEntry | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const fromPage =
+    typeof raw.fromPage === 'number' && Number.isFinite(raw.fromPage)
+      ? Math.max(1, Math.floor(raw.fromPage))
+      : 0;
+  const toPage =
+    typeof raw.toPage === 'number' && Number.isFinite(raw.toPage)
+      ? Math.max(fromPage || 1, Math.floor(raw.toPage))
+      : 0;
+  if (!fromPage || !toPage) return null;
+
+  const summary = trimCleanMultiline(String(raw.summary || ''), 4200);
+  if (summary.length < 10) return null;
+
+  const chapterIndex =
+    typeof raw.chapterIndex === 'number' && Number.isFinite(raw.chapterIndex)
+      ? Math.max(1, Math.floor(raw.chapterIndex))
+      : fallbackIdx + 1;
+  const title =
+    trimClean(String(raw.title || ''), 120) ||
+    `Chương ${chapterIndex} (Tr. ${fromPage}–${toPage})`;
+  const sourceMicros = Array.isArray(raw.sourceMicros)
+    ? sanitizeMicroJournalList(raw.sourceMicros)
+    : undefined;
+
+  return {
+    id:
+      String(raw.id || '').trim() ||
+      `macro_${chapterIndex}_${fromPage}_${toPage}`,
+    chapterIndex,
+    fromPage,
+    toPage,
+    title,
+    summary,
+    ...(sourceMicros && sourceMicros.length ? { sourceMicros } : {}),
+    createdAt:
+      typeof raw.createdAt === 'number' && Number.isFinite(raw.createdAt)
+        ? raw.createdAt
+        : Date.now(),
+  };
+}
+
+export function sanitizeMacroJournalList(raw: unknown): MacroJournalEntry[] {
+  if (!Array.isArray(raw)) return [];
+  const byRange = new Map<string, MacroJournalEntry>();
+  for (let i = 0; i < raw.length; i += 1) {
+    const clean = sanitizeMacroJournalEntry(
+      raw[i] as Partial<MacroJournalEntry>,
+      i,
+    );
+    if (!clean) continue;
+    const rangeKey = `${clean.fromPage}-${clean.toPage}`;
+    const prev = byRange.get(rangeKey);
+    if (!prev || (clean.createdAt || 0) >= (prev.createdAt || 0)) {
+      byRange.set(rangeKey, clean);
+    }
+  }
+  return Array.from(byRange.values())
+    .sort((a, b) => a.fromPage - b.fromPage)
+    .map((m, idx) => ({ ...m, chapterIndex: idx + 1 }));
+}
+
+export function computeJournalLastSummarizedPage(
+  macros: MacroJournalEntry[],
+  micros: MicroJournalEntry[],
+  explicitLastPage?: number,
+): number {
+  let maxTo = 0;
+  for (const m of macros) {
+    if (m.toPage > maxTo) maxTo = m.toPage;
+  }
+  for (const mi of micros) {
+    if (mi.toPage > maxTo) maxTo = mi.toPage;
+  }
+  if (
+    typeof explicitLastPage === 'number' &&
+    Number.isFinite(explicitLastPage) &&
+    explicitLastPage > maxTo
+  ) {
+    return Math.floor(explicitLastPage);
+  }
+  return maxTo;
+}
+
+export function normalizeHierarchicalJournalState(
+  raw?: Partial<MemoryManagerConfig> | null,
+): {
+  workingScratchpad: WorkingScratchpadState;
+  workingScratchpadByPage: Record<number, WorkingScratchpadState>;
+  microSummaries: MicroJournalEntry[];
+  macroSummaries: MacroJournalEntry[];
+  journalLastSummarizedPage: number;
+} {
+  const workingScratchpad = sanitizeWorkingScratchpad(raw?.workingScratchpad);
+  const workingScratchpadByPage = sanitizeWorkingScratchpadByPage(
+    raw?.workingScratchpadByPage,
+  );
+  const microSummaries = sanitizeMicroJournalList(raw?.microSummaries);
+  const macroSummaries = sanitizeMacroJournalList(raw?.macroSummaries);
+  const journalLastSummarizedPage = computeJournalLastSummarizedPage(
+    macroSummaries,
+    microSummaries,
+    raw?.journalLastSummarizedPage,
+  );
+  return {
+    workingScratchpad,
+    workingScratchpadByPage,
+    microSummaries,
+    macroSummaries,
+    journalLastSummarizedPage,
+  };
+}
+
+/**
+ * Roll back Working Scratchpad (to page N-1 snapshot) and Hierarchical Journal
+ * (pruning or losslessly unpacking straddling 25-page chapters) when story stops at `survivingPageCount`.
+ */
+export function rollbackHierarchicalJournalToPage(
+  memory: Partial<MemoryManagerConfig> | null | undefined,
+  survivingPageCount: number,
+): {
+  workingScratchpad: WorkingScratchpadState;
+  workingScratchpadByPage: Record<number, WorkingScratchpadState>;
+  microSummaries: MicroJournalEntry[];
+  macroSummaries: MacroJournalEntry[];
+  journalLastSummarizedPage: number;
+} {
+  const safePages = Math.max(0, Math.floor(survivingPageCount || 0));
+  const norm = normalizeHierarchicalJournalState(memory);
+
+  // 1. Prune Working Scratchpad snapshot map & restore strict page-N-1 snapshot
+  const nextByPage: Record<number, WorkingScratchpadState> = {};
+  for (const [k, pad] of Object.entries(norm.workingScratchpadByPage)) {
+    const pNum = Math.floor(Number(k));
+    if (pNum >= 1 && pNum <= safePages) {
+      nextByPage[pNum] = pad;
+    }
+  }
+  let nextPad: WorkingScratchpadState;
+  if (safePages === 0) {
+    nextPad = createEmptyWorkingScratchpad(0);
+  } else if (nextByPage[safePages]) {
+    nextPad = { ...nextByPage[safePages], lastTurnNumber: safePages };
+  } else if (
+    norm.workingScratchpad.lastTurnNumber &&
+    norm.workingScratchpad.lastTurnNumber <= safePages &&
+    hasWorkingScratchpadContent(norm.workingScratchpad)
+  ) {
+    nextPad = norm.workingScratchpad;
+  } else {
+    nextPad = createEmptyWorkingScratchpad(safePages);
+  }
+
+  // 2. Keep macros fully inside [1..safePages]; unpack straddling macros losslessly via sourceMicros
+  const nextMacros: MacroJournalEntry[] = [];
+  const unpackedMicros: MicroJournalEntry[] = [];
+  for (const macro of norm.macroSummaries) {
+    if (macro.toPage <= safePages) {
+      nextMacros.push(macro);
+    } else if (macro.fromPage <= safePages && Array.isArray(macro.sourceMicros)) {
+      for (const sm of macro.sourceMicros) {
+        if (sm.toPage <= safePages) {
+          unpackedMicros.push(sm);
+        }
+      }
+    }
+  }
+
+  // 3. Keep surviving micros <= safePages + unpacked surviving micros
+  const nextMicros = sanitizeMicroJournalList([
+    ...unpackedMicros,
+    ...norm.microSummaries.filter((m) => m.toPage <= safePages),
+  ]);
+  const renumberedMacros = nextMacros.map((m, idx) => ({
+    ...m,
+    chapterIndex: idx + 1,
+  }));
+  const nextLastSummarized = computeJournalLastSummarizedPage(
+    renumberedMacros,
+    nextMicros,
+    Math.min(norm.journalLastSummarizedPage, safePages),
+  );
+
+  return {
+    workingScratchpad: nextPad,
+    workingScratchpadByPage: nextByPage,
+    microSummaries: nextMicros,
+    macroSummaries: renumberedMacros,
+    journalLastSummarizedPage: Math.min(nextLastSummarized, safePages),
+  };
+}
+
+export function buildWorkingScratchpadPromptBlock(
+  pad?: Partial<WorkingScratchpadState> | null,
+  options?: { mcName?: string; fallbackMcLocation?: string },
+): string {
+  const clean = sanitizeWorkingScratchpad(pad);
+  if (!hasWorkingScratchpadContent(clean)) return '';
+  const mcLabel = options?.mcName?.trim()
+    ? `${options.mcName.trim()}: `
+    : '';
+  const mcLineValue =
+    clean.mcLocationAndStatus ||
+    trimClean(options?.fallbackMcLocation || '', 200) ||
+    'Giữ nguyên tại vị trí & hành động tuyến chính gần nhất';
+  const lines = [
+    `[BẢNG NHÁP HIỆN TRƯỜNG (WORKING SCRATCHPAD${
+      clean.lastTurnNumber ? ` · hết Trang ${clean.lastTurnNumber}` : ''
+    }) — GHIM NGAY TRƯỚC LƯỢT MỚI]`,
+    `[Vị trí & trạng thái nhân vật chính]: ${mcLabel}${mcLineValue}`,
+    `a) Mục tiêu ngay trước mắt: ${clean.immediateGoal || 'Tiếp tục diễn biến tự nhiên theo tình huống hiện tại'}`,
+    `b) Các NPC đang có mặt trực tiếp tại hiện trường: ${
+      clean.presentNpcs.length
+        ? clean.presentNpcs.join(', ')
+        : 'Chưa ghi nhận NPC đứng cạnh (cảnh riêng / mới chuyển cảnh)'
+    }`,
+    `c) Vật phẩm / vũ khí vừa rút ra hoặc thay đổi: ${
+      clean.activeItems.length ? clean.activeItems.join('; ') : 'Không có biến động mới'
+    }`,
+    `d) Lời hứa / kèo vừa chốt: ${
+      clean.activePromises.length ? clean.activePromises.join('; ') : 'Chưa có giao kèo mới'
+    }`,
+  ];
+  return lines.join('\n');
+}
+
+export function buildHierarchicalJournalPromptBlock(
+  memory?: Partial<MemoryManagerConfig> | null,
+  maxChars = MAX_JOURNAL_PROMPT_CHARS,
+): string {
+  if (!memory) return '';
+  const macros = sanitizeMacroJournalList(memory.macroSummaries);
+  const micros = sanitizeMicroJournalList(memory.microSummaries);
+  if (!macros.length && !micros.length) return '';
+
+  const header =
+    '[SỔ NHẬT KÝ HÀNH TRÌNH (HIERARCHICAL ROLLING JOURNAL — BỐI CẢNH ĐÃ QUA NGOÀI 5 LƯỢT GẦN NHẤT)]';
+  const sections: string[] = [];
+  let remaining = Math.max(1200, maxChars - header.length - 80);
+
+  // Micros (most recent compressed batches) get priority if ultra-long novel exceeds budget
+  const microLines = micros.map((mi) => {
+    const bulletStr = mi.bullets.map((b) => `  • ${b}`).join('\n');
+    return `[Tr. ${mi.fromPage}–${mi.toPage}]\n${bulletStr}`;
+  });
+  const microSection =
+    microLines.length > 0
+      ? `▸ Diễn biến các chặng gần đây (nhóm 5 trang):\n${microLines.join('\n')}`
+      : '';
+
+  if (microSection) {
+    remaining -= Math.min(remaining - 400, microSection.length + 12);
+  }
+
+  if (macros.length > 0) {
+    const selectedMacroLines: string[] = [];
+    // Always preserve Chapter 1 anchor + latest chapters from newest backward within budget
+    const macroLines = macros.map(
+      (m) =>
+        `• [Chương ${m.chapterIndex} · Tr. ${m.fromPage}–${m.toPage}] ${m.title}: ${m.summary}`,
+    );
+    let usedMacroChars = 0;
+    if (macroLines.length === 1) {
+      selectedMacroLines.push(macroLines[0]);
+    } else {
+      const anchor = macroLines[0];
+      selectedMacroLines.push(anchor);
+      usedMacroChars += anchor.length + 1;
+      const tailPicked: string[] = [];
+      for (let i = macroLines.length - 1; i >= 1; i -= 1) {
+        const line = macroLines[i];
+        if (usedMacroChars + line.length + 1 > remaining && tailPicked.length >= 1) {
+          break;
+        }
+        tailPicked.unshift(line);
+        usedMacroChars += line.length + 1;
+      }
+      if (tailPicked.length < macroLines.length - 1) {
+        selectedMacroLines.push('• [... Các chương giữa đã lưu gọn trong Sổ Nhật Ký ...]');
+      }
+      selectedMacroLines.push(...tailPicked);
+    }
+    sections.push(
+      `▸ Tóm tắt các Chương đã qua (mỗi 25 trang):\n${selectedMacroLines.join('\n')}`,
+    );
+  }
+
+  if (microSection) {
+    sections.push(microSection);
+  }
+
+  return [header, ...sections].join('\n\n');
+}
+
+export function extractLocalWorkingScratchpad(options: {
+  userText: string;
+  assistantText: string;
+  turnNumber: number;
+  prevPad?: Partial<WorkingScratchpadState> | null;
+  presentNpcsHint?: string[];
+  knownNames?: string[];
+  mcName?: string;
+  isCutawayNpcScene?: boolean;
+  defaultMcLocation?: string;
+}): WorkingScratchpadState {
+  const {
+    userText,
+    assistantText,
+    turnNumber,
+    prevPad,
+    presentNpcsHint = [],
+    knownNames = [],
+    isCutawayNpcScene = false,
+    defaultMcLocation = '',
+  } = options;
+  const prevClean = sanitizeWorkingScratchpad(prevPad);
+  const cleanUser = String(userText || '').replace(/\s+/g, ' ').trim();
+  const cleanAssistant = String(assistantText || '')
+    .replace(
+      /<(scene_audit|lk_cot|lk_mind|wave_mind|lk_parallel|wave_parallel|UpdateVariable|mvu_state|lk_choices|visual_memory|story_image_prompts)\b[^>]*>[\s\S]*?<\/\1>/gi,
+      ' ',
+    )
+    .replace(/\s+/g, ' ')
+    .trim();
+  const combined = `${cleanUser} ${cleanAssistant}`.trim();
+
+  // a) Immediate Goal
+  const sentences = cleanAssistant
+    .split(/(?<=[.!?…])\s+/)
+    .map((s) => s.trim())
+    .filter((s) => s.length >= 16);
+  const goalCueSentence =
+    sentences.find((s) =>
+      /\b(?:phải|cần|muốn|tìm|đi\s+tới|chuẩn\s*bị|hẹn|quyết\s*định|tiến\s*vào|mục\s*tiêu|nhiệm\s*vụ)\b/i.test(
+        s,
+      ),
+    ) ||
+    sentences[sentences.length - 1] ||
+    cleanUser;
+  const immediateGoal = trimClean(
+    goalCueSentence || prevClean.immediateGoal || 'Tiếp tục diễn biến hiện tại',
+    200,
+  );
+
+  // MC Location & Ongoing Status (always preserved across cutaway NPC scenes)
+  const cleanDefaultLoc = sanitizeMemoryLocation(defaultMcLocation, 90);
+  let mcLocationAndStatus = prevClean.mcLocationAndStatus || '';
+  if (isCutawayNpcScene) {
+    if (!mcLocationAndStatus) {
+      mcLocationAndStatus = trimClean(
+        [
+          cleanDefaultLoc ? `Tại ${cleanDefaultLoc}` : '',
+          prevClean.immediateGoal
+            ? `Đang tiếp tục: ${prevClean.immediateGoal}`
+            : 'Đang ở tuyến chính (tách biệt với cảnh cắt)',
+        ]
+          .filter(Boolean)
+          .join(' — '),
+        220,
+      );
+    }
+  } else {
+    const tailAction = trimClean(
+      sentences[sentences.length - 1] || cleanUser || immediateGoal,
+      150,
+    );
+    const composedStatus = [
+      cleanDefaultLoc &&
+      !normalizeMemoryTextKey(tailAction).includes(normalizeMemoryTextKey(cleanDefaultLoc))
+        ? `Tại ${cleanDefaultLoc}`
+        : '',
+      tailAction,
+    ]
+      .filter(Boolean)
+      .join(' — ');
+    mcLocationAndStatus = trimClean(
+      composedStatus || prevClean.mcLocationAndStatus || immediateGoal,
+      220,
+    );
+  }
+
+  // b) Present NPCs
+  const detectedNpcs = detectMentionedEntities(
+    combined,
+    [...presentNpcsHint, ...knownNames],
+    WORKING_SCRATCHPAD_MAX_NPCS,
+  );
+  const presentNpcs = sanitizeScratchpadShortList(
+    presentNpcsHint.length > 0 ? presentNpcsHint : detectedNpcs,
+    WORKING_SCRATCHPAD_MAX_NPCS,
+    72,
+  );
+
+  // c) Active Items / Weapons changed or drawn
+  const itemMatches =
+    combined.match(
+      /(?:rút|cầm|nắm|nhận|mở|đeo|tháo|trao|cất|tế\s*ra|sử\s*dụng|bật|mang)\s+(?:ra\s+|lấy\s+)?(?:chiếc\s+|thanh\s+|cây\s+|bộ\s+|viên\s+|túi\s+|lá\s+|cuốn\s+|hộp\s+)?[a-zA-ZÀ-ỹ0-9"“”'_-]+(?:\s+[a-zA-ZÀ-ỹ0-9"“”'_-]+){0,4}/gi,
+    ) || [];
+  const extractedItems = sanitizeScratchpadShortList(
+    itemMatches.map((m) => trimClean(m, 80)),
+    WORKING_SCRATCHPAD_MAX_ITEMS,
+    95,
+  );
+  const activeItems =
+    extractedItems.length > 0 ? extractedItems : prevClean.activeItems.slice(0, 4);
+
+  // d) Active Promises / Deals
+  const promiseCueSentences = sentences.filter((s) =>
+    /\b(?:hứa|thề|giao\s*kèo|chốt\s*kèo|hẹn|đồng\s*ý|thỏa\s*thuận|cam\s*kết|trả\s*nợ|bồi\s*thường|điều\s*kiện|cá\s*cược)\b/i.test(
+      s,
+    ),
+  );
+  const activePromises = sanitizeScratchpadShortList(
+    [...promiseCueSentences.map((s) => trimClean(s, 140)), ...prevClean.activePromises],
+    WORKING_SCRATCHPAD_MAX_PROMISES,
+    145,
+  );
+
+  return sanitizeWorkingScratchpad({
+    mcLocationAndStatus,
+    immediateGoal,
+    presentNpcs,
+    activeItems,
+    activePromises,
+    lastTurnNumber: turnNumber,
+    updatedAt: Date.now(),
+  });
+}
+
+export function buildLocalMicroJournalEntry(options: {
+  fromPage: number;
+  toPage: number;
+  turns: Turn[];
+  knownNames?: string[];
+}): MicroJournalEntry {
+  const { fromPage, toPage, turns, knownNames = [] } = options;
+  const slice = turns.slice(Math.max(0, fromPage - 1), Math.max(0, toPage));
+  const bullets: string[] = [];
+  const allActors = new Set<string>();
+  for (let i = 0; i < slice.length; i += 1) {
+    const t = slice[i];
+    if (!t) continue;
+    const pageNum = fromPage + i;
+    const cleanAssist = extractCompleteSentencesBlock(t.assistant || '', 220, 380);
+    const cleanUser = String(t.user || '')
+      .replace(/^(?:Hành động(?:\s+người\s+chơi)?|Diễn biến)\s*:\s*/i, '')
+      .replace(/\s+/g, ' ')
+      .trim();
+    for (const name of detectMentionedEntities(`${cleanUser} ${cleanAssist}`, knownNames, 6)) {
+      allActors.add(name);
+    }
+    if (bullets.length < 5 && (cleanAssist || cleanUser)) {
+      const body = cleanAssist || extractCompleteSentencesBlock(cleanUser, 140, 260);
+      if (body) {
+        bullets.push(`Trang ${pageNum}: ${body}`);
+      }
+    }
+  }
+  if (allActors.size > 0 && bullets.length < 6) {
+    bullets.push(`Nhân vật xuất hiện trong chặng: ${Array.from(allActors).slice(0, 8).join(', ')}.`);
+  }
+  if (!bullets.length) {
+    bullets.push(`Diễn biến chặng Trang ${fromPage}–${toPage}.`);
+  }
+  return {
+    id: `micro_${fromPage}_${toPage}_${Date.now()}`,
+    fromPage,
+    toPage,
+    bullets: bullets.slice(0, 6).map((b) => trimClean(b, 680)),
+    createdAt: Date.now(),
+  };
+}
+
+export function buildLocalMacroChapterSummary(options: {
+  chapterIndex: number;
+  sourceMicros: MicroJournalEntry[];
+}): MacroJournalEntry {
+  const ordered = [...options.sourceMicros].sort(
+    (a, b) => a.fromPage - b.fromPage,
+  );
+  const fromPage = ordered[0]?.fromPage || 1;
+  const toPage = ordered[ordered.length - 1]?.toPage || fromPage;
+  const paragraphs = ordered
+    .map((m) =>
+      m.bullets
+        .slice(0, 4)
+        .map((b) => b.trim())
+        .filter(Boolean)
+        .join(' '),
+    )
+    .filter(Boolean)
+    .join('\n\n');
+  return {
+    id: `macro_${options.chapterIndex}_${fromPage}_${toPage}_${Date.now()}`,
+    chapterIndex: options.chapterIndex,
+    fromPage,
+    toPage,
+    title: `Chương ${options.chapterIndex} (Tr. ${fromPage}–${toPage})`,
+    summary: trimCleanMultiline(
+      paragraphs || `Tổng hợp diễn biến từ Trang ${fromPage} đến Trang ${toPage}.`,
+      3600,
+    ),
+    sourceMicros: ordered,
+    createdAt: Date.now(),
+  };
+}
+
+// ============================================================================
+// HYBRID LONG-TERM MEMORY SHARDS (INDEXEDDB `longTermMemories` + BM25 + VECTOR)
+// ============================================================================
+
+export interface LongTermMemorySearchHit {
+  shard: LongTermMemoryShard;
+  score: number;
+  cosineScore: number;
+  bm25Score: number;
+  metadataBoost: number;
+  source: 'hybrid' | 'bm25_keyword';
+}
+
+const NON_LOCATION_EXACT_KEYS = new Set([
+  'that nghiep',
+  'vo nghe',
+  'khong nghe',
+  'chua co viec',
+  'lao dong tu do',
+  'tu do',
+  'tan tu',
+  'sinh vien',
+  'hoc sinh',
+  'nhan vien',
+  'cong nhan',
+  'giao vien',
+  'bac si',
+  'ky su',
+  'lap trinh vien',
+  'tai xe',
+  'shipper',
+  'noi mon de tu',
+  'ngoai mon de tu',
+  'tap dich',
+  'khong ro',
+  'chua ro',
+  'khong ro dia diem',
+  'chua xac dinh',
+  'khong co',
+  'none',
+  'null',
+  'undefined',
+  'n a',
+]);
+
+export function isInvalidProfessionOrStatusLocation(
+  raw?: string | null,
+): boolean {
+  const str = String(raw || '').trim();
+  if (!str) return true;
+  const stripped = str
+    .replace(
+      /^(?:Vị\s*trí(?:\s*hiện\s*tại)?|Địa\s*điểm(?:\s*hiện\s*tại)?|Nơi\s*ở|Khu\s*vực(?:\s*hiện\s*tại)?|Nghề\s*nghiệp|Thân\s*phận|Chức\s*nghiệp)\s*[:：]\s*/i,
+      '',
+    )
+    .trim();
+  const norm = normalizeMemoryTextKey(stripped);
+  if (!norm || norm.length < 2) return true;
+  if (NON_LOCATION_EXACT_KEYS.has(norm)) return true;
+  if (
+    /^(?:nghe\s+nghiep|than\s+phan|chuc\s+nghiep|cong\s+viec)\b/.test(
+      normalizeMemoryTextKey(str),
+    )
+  ) {
+    return true;
+  }
+  if (/^that\s+nghiep\b/.test(norm)) return true;
+  return false;
+}
+
+export function sanitizeMemoryLocation(
+  raw?: string | null,
+  maxLen = 88,
+): string {
+  const rawStr = String(raw || '')
+    .replace(
+      /^(?:Vị\s*trí(?:\s*hiện\s*tại)?|Địa\s*điểm(?:\s*hiện\s*tại)?|Nơi\s*ở|Khu\s*vực(?:\s*hiện\s*tại)?)\s*[:：]\s*/i,
+      '',
+    )
+    .replace(
+      /\s*\|\s*(?:Nghề\s*nghiệp|Thân\s*phận|Chức\s*nghiệp|Cảnh\s*giới|Trạng\s*thái|Tài\s*sản)[\s\S]*$/i,
+      '',
+    )
+    .trim();
+  const cleaned = trimClean(rawStr, maxLen);
+  if (!cleaned || isInvalidProfessionOrStatusLocation(cleaned)) return '';
+  return cleaned;
+}
+
+function readLocationCandidateFromMvuObject(mvuObj: unknown): string {
+  if (!mvuObj || typeof mvuObj !== 'object') return '';
+  const m = mvuObj as Record<string, unknown>;
+  const candidates: unknown[] = [];
+
+  const eid =
+    m.eidolonVrmmo && typeof m.eidolonVrmmo === 'object'
+      ? (m.eidolonVrmmo as Record<string, unknown>)
+      : null;
+  if (eid) {
+    if (eid.inGame === false) {
+      candidates.push(
+        eid.realWorldLocation,
+        eid.currentLocation,
+        eid.location,
+        eid.starterVillage,
+      );
+    } else {
+      candidates.push(
+        eid.currentLocation,
+        eid.location,
+        eid.currentZone,
+        eid.zone,
+        eid.area,
+        eid.starterVillage,
+        eid.sect,
+        eid.realWorldLocation,
+      );
+    }
+  }
+
+  for (const subKey of [
+    'vitals',
+    'worldState',
+    'differentLife',
+    'realWorldSim',
+    'apocalypse',
+    'kairoStudio',
+    'xianxia',
+  ]) {
+    const sub =
+      m[subKey] && typeof m[subKey] === 'object'
+        ? (m[subKey] as Record<string, unknown>)
+        : null;
+    if (sub) {
+      candidates.push(
+        sub.currentLocation,
+        sub.location,
+        sub.sceneLocation,
+        sub.area,
+        sub.region,
+        sub.address,
+      );
+    }
+  }
+
+  candidates.push(
+    m.currentLocation,
+    m.location,
+    m.sceneLocation,
+    m.realWorldLocation,
+  );
+
+  for (const cand of candidates) {
+    if (typeof cand !== 'string') continue;
+    const valid = sanitizeMemoryLocation(cand, 88);
+    if (valid) return valid;
+  }
+  return '';
+}
+
+export function extractLocationFromMvuState(
+  mvuState: unknown,
+  assistantText?: string,
+): string {
+  const fromObj = readLocationCandidateFromMvuObject(mvuState);
+  if (fromObj) return fromObj;
+
+  const rawAssist = String(assistantText || '');
+  if (!rawAssist.trim()) return '';
+
+  const mvuTagMatch = rawAssist.match(
+    /<mvu_state\b[^>]*>([\s\S]*?)<\/mvu_state\s*>/i,
+  );
+  if (mvuTagMatch?.[1]) {
+    try {
+      const parsed = JSON.parse(mvuTagMatch[1].trim());
+      const fromTag = readLocationCandidateFromMvuObject(parsed);
+      if (fromTag) return fromTag;
+    } catch {
+      // ignore malformed mvu_state JSON in raw text
+    }
+  }
+
+  const hudLocMatch = rawAssist.match(
+    /(?:^|\n)\s*📍\s*(?:Vị\s*trí(?:\s*hiện\s*tại)?|Địa\s*điểm(?:\s*hiện\s*tại)?|Nơi\s*ở|Khu\s*vực(?:\s*hiện\s*tại)?)\s*[:：]\s*([^\n]+)/i,
+  );
+  if (hudLocMatch?.[1]) {
+    const cleanHudLoc = sanitizeMemoryLocation(hudLocMatch[1], 88);
+    if (cleanHudLoc) return cleanHudLoc;
+  }
+
+  return '';
+}
+
+export function sanitizeLongTermMemoryShard(
+  raw: Partial<LongTermMemoryShard> | null | undefined,
+  fallbackSessionId = '',
+): LongTermMemoryShard | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const content = trimClean(String(raw.content || ''), 1150);
+  if (content.length < 8) return null;
+  const pageNumber =
+    typeof raw.pageNumber === 'number' && Number.isFinite(raw.pageNumber)
+      ? Math.max(1, Math.floor(raw.pageNumber))
+      : 1;
+  const sessionId = String(raw.sessionId || fallbackSessionId || '').trim();
+  const location = sanitizeMemoryLocation(raw.location, 88) || undefined;
+  const npcs = sanitizeEntityList(raw.npcs, 8);
+  const rawKeywords = Array.isArray(raw.keywords)
+    ? raw.keywords
+        .map((k) => trimClean(String(k || '').replace(/^#/, ''), 48))
+        .filter((k) => isValidProperKeywordCandidate(k))
+    : [];
+  const dedupedRawKw: string[] = [];
+  const kwSeen = new Set<string>();
+  for (const k of rawKeywords) {
+    const nk = normalizeMemoryTextKey(k);
+    if (!nk || kwSeen.has(nk)) continue;
+    kwSeen.add(nk);
+    dedupedRawKw.push(k);
+    if (dedupedRawKw.length >= 5) break;
+  }
+  const keywords =
+    dedupedRawKw.length > 0
+      ? dedupedRawKw
+      : extractProperNounKeywords(
+          `${location || ''} ${content}`,
+          npcs,
+          5,
+        );
+  const impRaw =
+    typeof raw.importance === 'number' && Number.isFinite(raw.importance)
+      ? Math.round(raw.importance)
+      : 3;
+  const importance = Math.min(5, Math.max(1, impRaw)) as LongTermShardImportance;
+  const vector = Array.isArray(raw.vector)
+    ? raw.vector.filter((n): n is number => typeof n === 'number' && Number.isFinite(n))
+    : undefined;
+  const nowTs = Date.now();
+  return {
+    id:
+      String(raw.id || '').trim() ||
+      `ltm_${pageNumber}_${nowTs}_${Math.random().toString(36).slice(2, 6)}`,
+    sessionId,
+    pageNumber,
+    content,
+    ...(location ? { location } : {}),
+    ...(npcs.length > 0 ? { npcs } : {}),
+    ...(keywords.length > 0 ? { keywords } : {}),
+    importance,
+    ...(vector && vector.length > 0 ? { vector } : {}),
+    createdAt:
+      typeof raw.createdAt === 'number' && Number.isFinite(raw.createdAt)
+        ? raw.createdAt
+        : nowTs,
+    updatedAt:
+      typeof raw.updatedAt === 'number' && Number.isFinite(raw.updatedAt)
+        ? raw.updatedAt
+        : nowTs,
+  };
+}
+
+export function sanitizeLongTermShardList(
+  raw: unknown,
+  fallbackSessionId = '',
+): LongTermMemoryShard[] {
+  if (!Array.isArray(raw)) return [];
+  const byId = new Map<string, LongTermMemoryShard>();
+  for (const item of raw) {
+    const clean = sanitizeLongTermMemoryShard(
+      item as Partial<LongTermMemoryShard>,
+      fallbackSessionId,
+    );
+    if (!clean) continue;
+    const prev = byId.get(clean.id);
+    if (!prev || (clean.updatedAt || 0) >= (prev.updatedAt || 0)) {
+      byId.set(clean.id, clean);
+    }
+  }
+  return Array.from(byId.values())
+    .sort((a, b) => a.pageNumber - b.pageNumber || (a.createdAt || 0) - (b.createdAt || 0))
+    .slice(-MAX_LONG_TERM_SHARDS_PER_SESSION);
+}
+
+export function stripVectorsFromLongTermShards(
+  shards: LongTermMemoryShard[],
+): LongTermMemoryShard[] {
+  return (shards || []).map((s) => {
+    if (!s.vector) return s;
+    const copy = { ...s };
+    delete copy.vector;
+    return copy;
+  });
+}
+
+export function mergeLongTermShardsWithFallback(
+  primary: LongTermMemoryShard[],
+  secondary: LongTermMemoryShard[],
+  sessionId = '',
+): LongTermMemoryShard[] {
+  const map = new Map<string, LongTermMemoryShard>();
+  for (const s of [...(secondary || []), ...(primary || [])]) {
+    const clean = sanitizeLongTermMemoryShard(s, sessionId);
+    if (!clean) continue;
+    const prev = map.get(clean.id);
+    if (!prev) {
+      map.set(clean.id, clean);
+    } else {
+      const mergedVec =
+        clean.vector && clean.vector.length > 0 ? clean.vector : prev.vector;
+      const useNewer = (clean.updatedAt || 0) >= (prev.updatedAt || 0);
+      map.set(clean.id, {
+        ...(useNewer ? clean : prev),
+        ...(mergedVec && mergedVec.length > 0 ? { vector: mergedVec } : {}),
+      });
+    }
+  }
+  return Array.from(map.values())
+    .sort((a, b) => a.pageNumber - b.pageNumber || (a.createdAt || 0) - (b.createdAt || 0))
+    .slice(-MAX_LONG_TERM_SHARDS_PER_SESSION);
+}
+
+export async function getLongTermMemoriesBySession(
+  sessionId: string,
+): Promise<LongTermMemoryShard[]> {
+  const cleanSession = String(sessionId || '').trim();
+  if (!cleanSession) return [];
+
+  const db = await openVectorRagDatabase();
+  if (!db || !db.objectStoreNames.contains(LONG_TERM_MEMORIES_STORE_NAME)) {
+    return Array.from(memoryFallbackLongTermStore.values())
+      .filter((s) => s.sessionId === cleanSession)
+      .sort((a, b) => a.pageNumber - b.pageNumber || a.createdAt - b.createdAt);
+  }
+
+  return new Promise((resolve) => {
+    try {
+      const tx = db.transaction(LONG_TERM_MEMORIES_STORE_NAME, 'readonly');
+      const store = tx.objectStore(LONG_TERM_MEMORIES_STORE_NAME);
+      const req = store.indexNames.contains('sessionId')
+        ? store.index('sessionId').getAll(cleanSession)
+        : store.getAll();
+      req.onsuccess = () => {
+        const rows = Array.isArray(req.result)
+          ? (req.result as LongTermMemoryShard[]).filter(
+              (r) => !r?.sessionId || r.sessionId === cleanSession,
+            )
+          : [];
+        const sanitized = sanitizeLongTermShardList(rows, cleanSession);
+        for (const item of sanitized) {
+          memoryFallbackLongTermStore.set(item.id, item);
+        }
+        resolve(sanitized);
+      };
+      req.onerror = () =>
+        resolve(
+          Array.from(memoryFallbackLongTermStore.values())
+            .filter((s) => s.sessionId === cleanSession)
+            .sort((a, b) => a.pageNumber - b.pageNumber || a.createdAt - b.createdAt),
+        );
+    } catch {
+      resolve([]);
+    }
+  });
+}
+
+export async function upsertLongTermMemoryShards(
+  shards: LongTermMemoryShard[],
+): Promise<void> {
+  const valid = sanitizeLongTermShardList(shards);
+  if (!valid.length) return;
+
+  for (const item of valid) {
+    if (!item.sessionId) continue;
+    memoryFallbackLongTermStore.set(item.id, item);
+  }
+
+  const db = await openVectorRagDatabase();
+  if (!db || !db.objectStoreNames.contains(LONG_TERM_MEMORIES_STORE_NAME)) {
+    return;
+  }
+
+  await new Promise<void>((resolve) => {
+    try {
+      const tx = db.transaction(LONG_TERM_MEMORIES_STORE_NAME, 'readwrite');
+      const store = tx.objectStore(LONG_TERM_MEMORIES_STORE_NAME);
+      for (const item of valid) {
+        if (!item.sessionId) continue;
+        store.put(item);
+      }
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => resolve();
+      tx.onabort = () => resolve();
+    } catch {
+      resolve();
+    }
+  });
+
+  // Mobile storage cap per session
+  try {
+    const sessionId = valid[0]?.sessionId;
+    if (!sessionId) return;
+    const all = await getLongTermMemoriesBySession(sessionId);
+    if (all.length > MAX_LONG_TERM_SHARDS_PER_SESSION) {
+      const byPriorityDesc = [...all].sort(
+        (a, b) =>
+          (b.importance || 3) - (a.importance || 3) ||
+          b.pageNumber - a.pageNumber ||
+          (b.updatedAt || 0) - (a.updatedAt || 0),
+      );
+      const toRemove = byPriorityDesc.slice(MAX_LONG_TERM_SHARDS_PER_SESSION);
+      const tx = db.transaction(LONG_TERM_MEMORIES_STORE_NAME, 'readwrite');
+      const store = tx.objectStore(LONG_TERM_MEMORIES_STORE_NAME);
+      for (const victim of toRemove) {
+        store.delete(victim.id);
+        memoryFallbackLongTermStore.delete(victim.id);
+      }
+    }
+  } catch {
+    // ignore cleanup errors
+  }
+}
+
+export async function deleteLongTermMemoryShardById(
+  shardId: string,
+): Promise<void> {
+  const cleanId = String(shardId || '').trim();
+  if (!cleanId) return;
+  memoryFallbackLongTermStore.delete(cleanId);
+
+  const db = await openVectorRagDatabase();
+  if (!db || !db.objectStoreNames.contains(LONG_TERM_MEMORIES_STORE_NAME)) {
+    return;
+  }
+
+  await new Promise<void>((resolve) => {
+    try {
+      const tx = db.transaction(LONG_TERM_MEMORIES_STORE_NAME, 'readwrite');
+      tx.objectStore(LONG_TERM_MEMORIES_STORE_NAME).delete(cleanId);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => resolve();
+      tx.onabort = () => resolve();
+    } catch {
+      resolve();
+    }
+  });
+}
+
+export async function deleteLongTermMemoriesFromPage(
+  sessionId: string,
+  fromPageNumber: number,
+): Promise<void> {
+  const cleanSession = String(sessionId || '').trim();
+  const minPage = Math.max(1, Math.floor(fromPageNumber || 1));
+  if (!cleanSession) return;
+
+  for (const [id, item] of memoryFallbackLongTermStore.entries()) {
+    if (item.sessionId === cleanSession && item.pageNumber >= minPage) {
+      memoryFallbackLongTermStore.delete(id);
+    }
+  }
+
+  const db = await openVectorRagDatabase();
+  if (!db || !db.objectStoreNames.contains(LONG_TERM_MEMORIES_STORE_NAME)) {
+    return;
+  }
+
+  const existing = await getLongTermMemoriesBySession(cleanSession);
+  const victims = existing.filter((s) => s.pageNumber >= minPage);
+  if (!victims.length) return;
+
+  await new Promise<void>((resolve) => {
+    try {
+      const tx = db.transaction(LONG_TERM_MEMORIES_STORE_NAME, 'readwrite');
+      const store = tx.objectStore(LONG_TERM_MEMORIES_STORE_NAME);
+      for (const victim of victims) {
+        store.delete(victim.id);
+        memoryFallbackLongTermStore.delete(victim.id);
+      }
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => resolve();
+      tx.onabort = () => resolve();
+    } catch {
+      resolve();
+    }
+  });
+}
+
+export async function deleteLongTermMemoriesInRange(
+  sessionId: string,
+  fromPageInclusive: number,
+  toPageInclusive: number,
+): Promise<void> {
+  const cleanSession = String(sessionId || '').trim();
+  const minPage = Math.max(1, Math.floor(fromPageInclusive || 1));
+  const maxPage = Math.max(minPage, Math.floor(toPageInclusive || minPage));
+  if (!cleanSession) return;
+
+  for (const [id, item] of memoryFallbackLongTermStore.entries()) {
+    if (
+      item.sessionId === cleanSession &&
+      item.pageNumber >= minPage &&
+      item.pageNumber <= maxPage
+    ) {
+      memoryFallbackLongTermStore.delete(id);
+    }
+  }
+
+  const db = await openVectorRagDatabase();
+  if (!db || !db.objectStoreNames.contains(LONG_TERM_MEMORIES_STORE_NAME)) {
+    return;
+  }
+
+  const existing = await getLongTermMemoriesBySession(cleanSession);
+  const victims = existing.filter(
+    (s) => s.pageNumber >= minPage && s.pageNumber <= maxPage,
+  );
+  if (!victims.length) return;
+
+  await new Promise<void>((resolve) => {
+    try {
+      const tx = db.transaction(LONG_TERM_MEMORIES_STORE_NAME, 'readwrite');
+      const store = tx.objectStore(LONG_TERM_MEMORIES_STORE_NAME);
+      for (const victim of victims) {
+        store.delete(victim.id);
+        memoryFallbackLongTermStore.delete(victim.id);
+      }
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => resolve();
+      tx.onabort = () => resolve();
+    } catch {
+      resolve();
+    }
+  });
+}
+
+export async function replaceSessionLongTermMemories(
+  sessionId: string,
+  shards: LongTermMemoryShard[],
+): Promise<void> {
+  const cleanSession = String(sessionId || '').trim();
+  if (!cleanSession) return;
+
+  await deleteLongTermMemoriesFromPage(cleanSession, 1);
+  const normalized = sanitizeLongTermShardList(
+    (shards || []).map((s) => ({ ...s, sessionId: cleanSession })),
+    cleanSession,
+  );
+  if (normalized.length > 0) {
+    await upsertLongTermMemoryShards(normalized);
+  }
+}
+
+function tokenizeBm25Terms(text: string): string[] {
+  const norm = normalizeMemoryTextKey(text);
+  if (!norm) return [];
+  const raw = norm.split(' ');
+  const out: string[] = [];
+  for (const tok of raw) {
+    if (tok.length < 2 || STOP_WORDS.has(tok)) continue;
+    out.push(tok);
+  }
+  return out;
+}
+
+export function hybridRetrieveLongTermMemories(options: {
+  shards: LongTermMemoryShard[];
+  queryText: string;
+  queryVector?: number[] | null;
+  maxPageInclusive: number;
+  topK?: number;
+  maxChars?: number;
+}): LongTermMemorySearchHit[] {
+  const {
+    shards,
+    queryText,
+    queryVector,
+    maxPageInclusive,
+    topK = 4,
+    maxChars = 2050,
+  } = options;
+  if (maxPageInclusive < 1 || !Array.isArray(shards) || shards.length === 0) {
+    return [];
+  }
+
+  // Strictly restrict search to shards outside the 5-turn raw sliding window
+  const eligible = shards.filter(
+    (s) =>
+      s &&
+      typeof s.pageNumber === 'number' &&
+      s.pageNumber >= 1 &&
+      s.pageNumber <= maxPageInclusive &&
+      s.content &&
+      s.content.trim().length >= 8,
+  );
+  if (!eligible.length) return [];
+
+  const qTerms = Array.from(new Set(tokenizeBm25Terms(queryText)));
+  const normQueryPadded = ` ${normalizeMemoryTextKey(queryText)} `;
+  const qVec = Array.isArray(queryVector) ? queryVector : [];
+
+  // Precompute BM25 document frequency & average length over eligible corpus
+  const docTokensList = eligible.map((s) =>
+    tokenizeBm25Terms(
+      [s.content, s.location || '', ...(s.npcs || []), ...(s.keywords || [])].join(' '),
+    ),
+  );
+  const N = eligible.length;
+  const avgDl =
+    docTokensList.reduce((sum, arr) => sum + arr.length, 0) / Math.max(1, N);
+  const dfMap = new Map<string, number>();
+  for (const docTerms of docTokensList) {
+    const uniq = new Set(docTerms);
+    for (const term of qTerms) {
+      if (uniq.has(term)) {
+        dfMap.set(term, (dfMap.get(term) || 0) + 1);
+      }
+    }
+  }
+
+  const k1 = 1.2;
+  const b = 0.75;
+  const scored: LongTermMemorySearchHit[] = [];
+
+  for (let i = 0; i < eligible.length; i += 1) {
+    const shard = eligible[i];
+    const docTerms = docTokensList[i];
+    const dl = Math.max(1, docTerms.length);
+    const tfMap = new Map<string, number>();
+    for (const term of docTerms) {
+      tfMap.set(term, (tfMap.get(term) || 0) + 1);
+    }
+
+    let rawBm25 = 0;
+    for (const term of qTerms) {
+      const tf = tfMap.get(term) || 0;
+      if (tf === 0) continue;
+      const df = dfMap.get(term) || 0;
+      const idf = Math.log((N - df + 0.5) / (df + 0.5) + 1);
+      const tfNorm = (tf * (k1 + 1)) / (tf + k1 * (1 - b + (b * dl) / Math.max(1, avgDl)));
+      rawBm25 += idf * tfNorm;
+    }
+    const bm25Score = rawBm25 > 0 ? rawBm25 / (rawBm25 + 2.2) : 0;
+
+    // Exact metadata / proper-noun / location / NPC / keyword boost
+    let metaPoints = 0;
+    const metaTags = [
+      shard.location || '',
+      ...(shard.npcs || []),
+      ...(shard.keywords || []),
+    ];
+    for (const tag of metaTags) {
+      const cleanTag = normalizeMemoryTextKey(tag);
+      if (cleanTag.length < 2) continue;
+      if (normQueryPadded.includes(` ${cleanTag} `)) {
+        metaPoints += cleanTag.includes(' ') ? 0.36 : 0.22;
+      } else if (cleanTag.length >= 4 && normQueryPadded.includes(cleanTag)) {
+        metaPoints += 0.16;
+      }
+    }
+    const metadataBoost = Math.min(1, metaPoints);
+
+    const hasComparableVector =
+      qVec.length > 0 &&
+      Array.isArray(shard.vector) &&
+      shard.vector.length === qVec.length;
+    const cosineScore = hasComparableVector
+      ? Math.max(0, Math.min(1, cosineSimilarity(qVec, shard.vector!)))
+      : 0;
+
+    const impNorm = Math.min(5, Math.max(1, shard.importance || 3)) / 5;
+    const combinedScore = hasComparableVector && cosineScore > 0
+      ? cosineScore * 0.50 + bm25Score * 0.28 + metadataBoost * 0.14 + impNorm * 0.08
+      : bm25Score * 0.56 + metadataBoost * 0.30 + impNorm * 0.14;
+
+    const passesRelevanceGate = hasComparableVector
+      ? cosineScore >= 0.52 || bm25Score >= 0.22 || metadataBoost >= 0.20
+      : bm25Score >= 0.18 || metadataBoost >= 0.20;
+
+    if (!passesRelevanceGate) continue;
+
+    scored.push({
+      shard,
+      score: combinedScore,
+      cosineScore,
+      bm25Score,
+      metadataBoost,
+      source: hasComparableVector && cosineScore > 0 ? 'hybrid' : 'bm25_keyword',
+    });
+  }
+
+  scored.sort(
+    (a, b) =>
+      b.score - a.score ||
+      (b.shard.importance || 3) - (a.shard.importance || 3) ||
+      b.shard.pageNumber - a.shard.pageNumber,
+  );
+
+  // Pack strictly topK shards within ~600 tokens (~2,050 chars)
+  const picked: LongTermMemorySearchHit[] = [];
+  let charAcc = 64;
+  for (const hit of scored) {
+    if (picked.length >= topK) break;
+    const estLineChars =
+      hit.shard.content.length +
+      (hit.shard.location?.length || 0) +
+      (hit.shard.npcs?.join(', ').length || 0) +
+      42;
+    if (picked.length > 0 && charAcc + estLineChars > maxChars) continue;
+    picked.push(hit);
+    charAcc += estLineChars;
+  }
+  return picked;
+}
+
+export function buildHybridLongTermRagPromptBlock(
+  hits: LongTermMemorySearchHit[],
+): string {
+  if (!hits || hits.length === 0) return '';
+  const lines = hits.slice(0, 4).map((h) => {
+    const s = h.shard;
+    const locTag = s.location ? ` [${s.location}]` : '';
+    const npcTag = s.npcs && s.npcs.length > 0 ? ` (${s.npcs.slice(0, 3).join(', ')})` : '';
+    return `- [Tr. ${s.pageNumber}]${locTag}${npcTag}: ${trimClean(s.content, 820)}`;
+  });
+  return [
+    '[KÝ ỨC DÀI HẠN ĐƯỢC GỢI NHỚ]',
+    '(Các sự kiện, lời hứa, vật phẩm hoặc bí mật cũ liên quan trực tiếp tới bối cảnh/hành động hiện tại):',
+    ...lines,
+  ].join('\n');
+}
+
+// ============================================================================
+// DYNAMIC CONTEXT-AWARE NPC DOSSIERS (LATEST IMPRESSION · SECRET · ROLLBACK)
+// ============================================================================
+
+export const MAX_DYNAMIC_NPC_DOSSIERS = 48;
+export const MAX_NPC_SNAPSHOTS_PER_DOSSIER = 24;
+
+export function sanitizeDynamicNpcDossier(
+  raw: Partial<DynamicNpcDossier> | null | undefined,
+): DynamicNpcDossier | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const name = trimClean(String(raw.name || ''), 64);
+  if (!name || name.length < 2) return null;
+  const latestImpression = trimClean(String(raw.latestImpression || ''), 220);
+  const activeGoalOrSecret = trimClean(String(raw.activeGoalOrSecret || ''), 220);
+  const resources = trimClean(String(raw.resources || ''), 220);
+  const location = sanitizeMemoryLocation(raw.location, 220);
+  if (!latestImpression && !activeGoalOrSecret && !resources && !location) return null;
+
+  const lastSeenPage =
+    typeof raw.lastSeenPage === 'number' && Number.isFinite(raw.lastSeenPage)
+      ? Math.max(1, Math.floor(raw.lastSeenPage))
+      : 1;
+  const updatedAt =
+    typeof raw.updatedAt === 'number' && Number.isFinite(raw.updatedAt)
+      ? raw.updatedAt
+      : Date.now();
+  const snapshotsRaw = Array.isArray(raw.snapshotsByPage) ? raw.snapshotsByPage : [];
+  const snapMap = new Map<number, NpcDossierSnapshot>();
+  for (const snap of snapshotsRaw) {
+    if (!snap || typeof snap !== 'object') continue;
+    const p =
+      typeof snap.pageNumber === 'number' && Number.isFinite(snap.pageNumber)
+        ? Math.max(1, Math.floor(snap.pageNumber))
+        : 0;
+    if (!p) continue;
+    const snapResources = trimClean(String(snap.resources || ''), 220);
+    const snapLocation = sanitizeMemoryLocation(snap.location, 220);
+    snapMap.set(p, {
+      pageNumber: p,
+      latestImpression: trimClean(String(snap.latestImpression || ''), 220),
+      activeGoalOrSecret: trimClean(String(snap.activeGoalOrSecret || ''), 220),
+      ...(snapResources ? { resources: snapResources } : {}),
+      ...(snapLocation ? { location: snapLocation } : {}),
+    });
+  }
+  if (!snapMap.has(lastSeenPage)) {
+    snapMap.set(lastSeenPage, {
+      pageNumber: lastSeenPage,
+      latestImpression,
+      activeGoalOrSecret,
+      ...(resources ? { resources } : {}),
+      ...(location ? { location } : {}),
+    });
+  }
+  const snapshotsByPage = Array.from(snapMap.values())
+    .sort((a, b) => a.pageNumber - b.pageNumber)
+    .slice(-MAX_NPC_SNAPSHOTS_PER_DOSSIER);
+
+  return {
+    id:
+      String(raw.id || '').trim() ||
+      `npcd_${normalizeCharacterKey(name).replace(/\s+/g, '_').slice(0, 24)}`,
+    name,
+    latestImpression,
+    activeGoalOrSecret,
+    ...(resources ? { resources } : {}),
+    ...(location ? { location } : {}),
+    lastSeenPage,
+    updatedAt,
+    snapshotsByPage,
+  };
+}
+
+export function sanitizeDynamicNpcDossierList(
+  raw: unknown,
+): DynamicNpcDossier[] {
+  if (!Array.isArray(raw)) return [];
+  const byKey = new Map<string, DynamicNpcDossier>();
+  for (const item of raw) {
+    const clean = sanitizeDynamicNpcDossier(item as Partial<DynamicNpcDossier>);
+    if (!clean) continue;
+    const key = normalizeCharacterKey(clean.name);
+    if (!key) continue;
+    const prev = byKey.get(key);
+    if (!prev || clean.lastSeenPage >= prev.lastSeenPage) {
+      byKey.set(key, clean);
+    }
+  }
+  return Array.from(byKey.values())
+    .sort((a, b) => b.lastSeenPage - a.lastSeenPage || (b.updatedAt || 0) - (a.updatedAt || 0))
+    .slice(0, MAX_DYNAMIC_NPC_DOSSIERS);
+}
+
+export function mergeUpdatedNpcDossiers(
+  existing: DynamicNpcDossier[] | undefined,
+  updates: Array<{
+    name: string;
+    latestImpression?: string;
+    activeGoalOrSecret?: string;
+    resources?: string;
+    location?: string;
+  }>,
+  pageNumber: number,
+): DynamicNpcDossier[] {
+  const safePage = Math.max(1, Math.floor(pageNumber || 1));
+  const byKey = new Map<string, DynamicNpcDossier>();
+  for (const item of sanitizeDynamicNpcDossierList(existing || [])) {
+    byKey.set(normalizeCharacterKey(item.name), item);
+  }
+  const nowTs = Date.now();
+  for (const upd of updates || []) {
+    const cleanName = trimClean(String(upd?.name || ''), 64);
+    if (!cleanName || cleanName.length < 2) continue;
+    const key = normalizeCharacterKey(cleanName);
+    if (!key) continue;
+    const prev = byKey.get(key);
+    const nextImp =
+      trimClean(String(upd.latestImpression || ''), 220) ||
+      prev?.latestImpression ||
+      '';
+    const nextGoal =
+      trimClean(String(upd.activeGoalOrSecret || ''), 220) ||
+      prev?.activeGoalOrSecret ||
+      '';
+    const nextResources =
+      trimClean(String(upd.resources || ''), 220) ||
+      prev?.resources ||
+      '';
+    const nextLocation =
+      sanitizeMemoryLocation(upd.location, 220) ||
+      sanitizeMemoryLocation(prev?.location, 220) ||
+      '';
+    if (!nextImp && !nextGoal && !nextResources && !nextLocation) continue;
+
+    const prevSnaps = Array.isArray(prev?.snapshotsByPage)
+      ? [...prev.snapshotsByPage]
+      : prev
+        ? [
+            {
+              pageNumber: prev.lastSeenPage,
+              latestImpression: prev.latestImpression,
+              activeGoalOrSecret: prev.activeGoalOrSecret,
+              ...(prev.resources ? { resources: prev.resources } : {}),
+              ...(prev.location ? { location: prev.location } : {}),
+            },
+          ]
+        : [];
+    const filteredSnaps = prevSnaps.filter((s) => s.pageNumber !== safePage);
+    filteredSnaps.push({
+      pageNumber: safePage,
+      latestImpression: nextImp,
+      activeGoalOrSecret: nextGoal,
+      ...(nextResources ? { resources: nextResources } : {}),
+      ...(nextLocation ? { location: nextLocation } : {}),
+    });
+    filteredSnaps.sort((a, b) => a.pageNumber - b.pageNumber);
+
+    byKey.set(key, {
+      id: prev?.id || `npcd_${key.replace(/\s+/g, '_').slice(0, 24)}`,
+      name: prev?.name || cleanName,
+      latestImpression: nextImp,
+      activeGoalOrSecret: nextGoal,
+      ...(nextResources ? { resources: nextResources } : {}),
+      ...(nextLocation ? { location: nextLocation } : {}),
+      lastSeenPage: Math.max(prev?.lastSeenPage || 1, safePage),
+      updatedAt: nowTs,
+      snapshotsByPage: filteredSnaps.slice(-MAX_NPC_SNAPSHOTS_PER_DOSSIER),
+    });
+  }
+  return Array.from(byKey.values())
+    .sort((a, b) => b.lastSeenPage - a.lastSeenPage || (b.updatedAt || 0) - (a.updatedAt || 0))
+    .slice(0, MAX_DYNAMIC_NPC_DOSSIERS);
+}
+
+export function rollbackNpcDossiersToPage(
+  dossiers: DynamicNpcDossier[] | undefined,
+  survivingPageCount: number,
+): DynamicNpcDossier[] {
+  const safeMaxPage = Math.max(0, Math.floor(survivingPageCount || 0));
+  if (safeMaxPage === 0) return [];
+  const next: DynamicNpcDossier[] = [];
+  for (const item of sanitizeDynamicNpcDossierList(dossiers || [])) {
+    const snaps = Array.isArray(item.snapshotsByPage) ? item.snapshotsByPage : [];
+    const validSnaps = snaps
+      .filter((s) => s.pageNumber <= safeMaxPage)
+      .sort((a, b) => a.pageNumber - b.pageNumber);
+    if (validSnaps.length > 0) {
+      const latest = validSnaps[validSnaps.length - 1];
+      const nextResources = latest.resources ?? item.resources;
+      const nextLocation = latest.location ?? item.location;
+      next.push({
+        ...item,
+        latestImpression: latest.latestImpression || item.latestImpression,
+        activeGoalOrSecret: latest.activeGoalOrSecret || item.activeGoalOrSecret,
+        ...(nextResources ? { resources: nextResources } : {}),
+        ...(nextLocation ? { location: nextLocation } : {}),
+        lastSeenPage: latest.pageNumber,
+        snapshotsByPage: validSnaps.slice(-MAX_NPC_SNAPSHOTS_PER_DOSSIER),
+      });
+    } else if (item.lastSeenPage <= safeMaxPage) {
+      next.push(item);
+    }
+  }
+  return next;
+}
+
+export function reindexNpcDossiersOnPageDelete(
+  dossiers: DynamicNpcDossier[] | undefined,
+  deletedPageNumber: number,
+): DynamicNpcDossier[] {
+  const delPage = Math.max(1, Math.floor(deletedPageNumber || 1));
+  const next: DynamicNpcDossier[] = [];
+  for (const item of sanitizeDynamicNpcDossierList(dossiers || [])) {
+    const snaps = (item.snapshotsByPage || [])
+      .filter((s) => s.pageNumber !== delPage)
+      .map((s) => ({
+        ...s,
+        pageNumber: s.pageNumber > delPage ? s.pageNumber - 1 : s.pageNumber,
+      }))
+      .sort((a, b) => a.pageNumber - b.pageNumber);
+    if (snaps.length > 0) {
+      const latest = snaps[snaps.length - 1];
+      const nextResources = latest.resources ?? item.resources;
+      const nextLocation = latest.location ?? item.location;
+      next.push({
+        ...item,
+        latestImpression: latest.latestImpression || item.latestImpression,
+        activeGoalOrSecret: latest.activeGoalOrSecret || item.activeGoalOrSecret,
+        ...(nextResources ? { resources: nextResources } : {}),
+        ...(nextLocation ? { location: nextLocation } : {}),
+        lastSeenPage: latest.pageNumber,
+        snapshotsByPage: snaps.slice(-MAX_NPC_SNAPSHOTS_PER_DOSSIER),
+      });
+    } else if (item.lastSeenPage !== delPage) {
+      next.push({
+        ...item,
+        lastSeenPage:
+          item.lastSeenPage > delPage ? item.lastSeenPage - 1 : item.lastSeenPage,
+      });
+    }
+  }
+  return next;
+}
+
+export function ensureNpcRouteShardPrefix(
+  content: string,
+  focusNpcName?: string,
+): string {
+  const cleanContent = trimClean(String(content || ''), 1150);
+  if (!cleanContent) return '';
+  const existingMatch = cleanContent.match(/^\[Tuyến NPC:\s*([^\]]+)\]\s*(.*)$/i);
+  if (existingMatch) {
+    const existingNpc = trimClean(existingMatch[1] || '', 64);
+    const body = trimClean(existingMatch[2] || '', 1060);
+    if (existingNpc && body) {
+      return trimClean(`[Tuyến NPC: ${existingNpc}] ${body}`, 1150);
+    }
+    return cleanContent;
+  }
+  const cleanNpc = trimClean(String(focusNpcName || ''), 64);
+  if (!cleanNpc) return cleanContent;
+  return trimClean(`[Tuyến NPC: ${cleanNpc}] ${cleanContent}`, 1150);
+}
+
+export function buildLocalPageShardsFallback(options: {
+  sessionId: string;
+  pageNumber: number;
+  userText: string;
+  assistantText: string;
+  knownNames?: string[];
+  defaultLocation?: string;
+  mvuState?: unknown;
+  isCutawayNpcScene?: boolean;
+  cutawayNpcName?: string;
+}): LongTermMemoryShard[] {
+  const cleanAssistantRaw = String(options.assistantText || '')
+    .replace(/<(scene_audit|lk_cot|lk_mind|wave_mind|lk_parallel|wave_parallel|UpdateVariable|mvu_state|lk_choices|visual_memory|story_image_prompts)\b[^>]*>[\s\S]*?<\/\1>/gi, ' ')
+    .replace(/\[Thế giới song song\][\s\S]*$/i, ' ')
+    .replace(/(?:^|\n)\s*[🎮⛰️📊🗡️🛡️👥💰🎒📍][^\n]*$/gm, ' ')
+    .replace(/(?:^|\n|\s)(?:Hành động(?:\s+người\s+chơi)?|Diễn biến)\s*:\s*/gi, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  const cleanUserRaw = String(options.userText || '')
+    .replace(/^(?:Hành động(?:\s+người\s+chơi)?|Diễn biến)\s*:\s*/i, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!cleanAssistantRaw && !cleanUserRaw) return [];
+
+  const resolvedLocation =
+    sanitizeMemoryLocation(options.defaultLocation, 88) ||
+    extractLocationFromMvuState(options.mvuState, options.assistantText) ||
+    '';
+
+  const combined = `${cleanUserRaw} ${cleanAssistantRaw}`;
+  const npcs = detectMentionedEntities(combined, options.knownNames || [], 6);
+  const resolvedFocusNpc =
+    trimClean(String(options.cutawayNpcName || ''), 64) ||
+    (options.isCutawayNpcScene ? npcs[0] || 'Nhân vật phụ' : '');
+  const mergedNpcs = sanitizeEntityList(
+    resolvedFocusNpc ? [resolvedFocusNpc, ...npcs] : npcs,
+    8,
+  );
+
+  // Build proportional complete-sentence shards (~3-5 sentences, 70-120 words each):
+  // < 1500 words -> 2 shards; >= 1500 words -> 3-4 shards across distinct scene segments
+  const sourceText =
+    cleanAssistantRaw.length >= 60
+      ? cleanAssistantRaw
+      : `${cleanUserRaw}. ${cleanAssistantRaw}`.trim();
+  const { wordCount, minShards, maxShards } = resolveTargetShardRangeForPage(sourceText);
+  const desiredShards =
+    wordCount >= 2200 ? maxShards : wordCount >= 1500 ? minShards : 2;
+
+  const allSentences = sourceText
+    .split(/(?<=[.!?…]["”’»)]*)\s+/)
+    .map((s) => s.trim())
+    .filter((s) => s.length >= 16);
+
+  const segments: string[] = [];
+  const seenSegKeys = new Set<string>();
+  const pushSegment = (seg: string) => {
+    const trimmed = seg.trim();
+    if (trimmed.length < 24) return;
+    const key = normalizeMemoryTextKey(trimmed);
+    if (!key || seenSegKeys.has(key)) return;
+    seenSegKeys.add(key);
+    segments.push(trimmed);
+  };
+
+  if (allSentences.length >= desiredShards * 3) {
+    const step = allSentences.length / desiredShards;
+    for (let i = 0; i < desiredShards; i += 1) {
+      const startIdx = Math.floor(i * step);
+      const endIdx = Math.min(allSentences.length, Math.floor((i + 1) * step));
+      const sliceSentences = allSentences.slice(startIdx, Math.max(startIdx + 3, endIdx));
+      let acc = '';
+      let count = 0;
+      for (const s of sliceSentences) {
+        const cand = acc ? `${acc} ${s}` : s;
+        if (count >= 5 || (count >= 3 && cand.length > 680)) break;
+        acc = cand;
+        count += 1;
+      }
+      if (acc) pushSegment(acc);
+    }
+  } else if (allSentences.length >= 2) {
+    const chunkCount = Math.min(desiredShards, allSentences.length);
+    const step = allSentences.length / chunkCount;
+    for (let i = 0; i < chunkCount; i += 1) {
+      const startIdx = Math.floor(i * step);
+      const endIdx = Math.min(allSentences.length, Math.max(startIdx + 1, Math.floor((i + 1) * step)));
+      const joined = allSentences.slice(startIdx, endIdx).join(' ');
+      if (joined) pushSegment(joined);
+    }
+  }
+
+  if (segments.length === 0) {
+    const fallbackSeg = extractCompleteSentencesBlock(sourceText, 400, 680);
+    if (fallbackSeg.length >= 12) pushSegment(fallbackSeg);
+  }
+  if (segments.length === 0) return [];
+
+  const outShards: LongTermMemoryShard[] = [];
+  for (let idx = 0; idx < segments.length; idx += 1) {
+    let content = segments[idx];
+    if (options.isCutawayNpcScene && resolvedFocusNpc) {
+      content = ensureNpcRouteShardPrefix(content, resolvedFocusNpc);
+    }
+    const segNpcs = detectMentionedEntities(content, mergedNpcs, 6);
+    const effectiveNpcs = segNpcs.length > 0 ? segNpcs : mergedNpcs;
+    const shard = sanitizeLongTermMemoryShard(
+      {
+        id: `ltm_${options.sessionId.slice(-12)}_p${options.pageNumber}_${idx}`,
+        sessionId: options.sessionId,
+        pageNumber: options.pageNumber,
+        content,
+        ...(resolvedLocation ? { location: resolvedLocation } : {}),
+        npcs: effectiveNpcs,
+        keywords: extractProperNounKeywords(
+          `${resolvedLocation} ${content}`.trim(),
+          effectiveNpcs,
+          5,
+        ),
+        importance: effectiveNpcs.length > 0 ? 3 : 2,
+        createdAt: Date.now(),
+        updatedAt: Date.now(),
+      },
+      options.sessionId,
+    );
+    if (shard) outShards.push(shard);
+  }
+  return outShards;
+}
+
+export function filterContextAwareNpcDossiers(options: {
+  dossiers: DynamicNpcDossier[] | undefined;
+  presentNpcNames: string[];
+  recentTurnsForLast3Pages: Turn[];
+  currentActionText: string;
+  retrievedShards: LongTermMemoryShard[];
+  currentPageNumber: number;
+  mcName?: string;
+}): DynamicNpcDossier[] {
+  const list = sanitizeDynamicNpcDossierList(options.dossiers || []);
+  if (!list.length) return [];
+
+  const mcKey = options.mcName ? normalizeCharacterKey(options.mcName) : '';
+  const presentKeySet = new Set(
+    (options.presentNpcNames || [])
+      .map((n) => normalizeCharacterKey(n))
+      .filter((k) => Boolean(k) && k !== mcKey),
+  );
+  const minRecentPage = Math.max(1, options.currentPageNumber - 3);
+  const recent3Text = ` ${normalizeMemoryTextKey(
+    (options.recentTurnsForLast3Pages || [])
+      .slice(-3)
+      .map((t) => `${t.user || ''} ${t.assistant || ''}`)
+      .join(' '),
+  )} `;
+  const actionNorm = ` ${normalizeMemoryTextKey(options.currentActionText || '')} `;
+  const shardTextNorm = ` ${normalizeMemoryTextKey(
+    (options.retrievedShards || [])
+      .map((s) => `${s.content} ${(s.npcs || []).join(' ')} ${(s.keywords || []).join(' ')}`)
+      .join(' '),
+  )} `;
+
+  const active: DynamicNpcDossier[] = [];
+  for (const dossier of list) {
+    const key = normalizeCharacterKey(dossier.name);
+    if (!key || key === mcKey) continue;
+    const isPresentInScene = presentKeySet.has(key);
+    const seenInLast3Pages =
+      dossier.lastSeenPage >= minRecentPage || recent3Text.includes(` ${key} `);
+    const mentionedInActionOrRag =
+      actionNorm.includes(` ${key} `) || shardTextNorm.includes(` ${key} `);
+
+    if (isPresentInScene || seenInLast3Pages || mentionedInActionOrRag) {
+      active.push(dossier);
+    }
+  }
+  return active.slice(0, 10);
+}
+
+export function buildDynamicNpcDossierPromptBlock(
+  dossiers: DynamicNpcDossier[],
+): string {
+  if (!dossiers || dossiers.length === 0) return '';
+  const lines: string[] = [];
+  let chars = 180;
+  for (const d of dossiers) {
+    const parts = [
+      d.location ? `Vị trí địa lý hiện tại (mốc Tr. ${d.lastSeenPage}): ${d.location}` : '',
+      d.latestImpression ? `Ấn tượng/Thái độ: ${d.latestImpression}` : '',
+      d.activeGoalOrSecret ? `Mục tiêu/Bí mật: ${d.activeGoalOrSecret}` : '',
+      d.resources ? `Tài sản & Vật tư hiện có: ${d.resources}` : '',
+    ]
+      .filter(Boolean)
+      .join(' | ');
+    if (!parts) continue;
+    const line = `- ${d.name} [Tr. ${d.lastSeenPage}]: ${parts}`;
+    if (lines.length > 0 && chars + line.length > 2400) break;
+    lines.push(line);
+    chars += line.length + 1;
+  }
+  if (!lines.length) return '';
+  return [
+    '[HỒ SƠ NPC ĐỘNG THEO NGỮ CẢNH]',
+    '(Chỉ nạp các NPC đang có mặt, vừa xuất hiện gần đây hoặc được gợi nhắc — KHÓA CỨNG vị trí địa lý hiện tại, thái độ, động cơ và năng lực tài chính/vật tư thực tế):',
+    ...lines,
+  ].join('\n');
+}
+
+// ============================================================================
 // BACKGROUND MEMORY EXTRAS CACHE (BRIDGES ASYNC API.TS UPDATES -> PROMPT & UI)
 // ============================================================================
 
@@ -1899,6 +4150,13 @@ export interface MemoryExtrasCachePayload {
   coreJournal?: CoreJournalState;
   memoryBooks?: AutoMemoryBookEntry[];
   memoryBooksLastTurn?: number;
+  workingScratchpad?: WorkingScratchpadState;
+  workingScratchpadByPage?: Record<number, WorkingScratchpadState>;
+  microSummaries?: MicroJournalEntry[];
+  macroSummaries?: MacroJournalEntry[];
+  journalLastSummarizedPage?: number;
+  longTermShards?: LongTermMemoryShard[];
+  npcDossiers?: DynamicNpcDossier[];
   updatedAt: number;
 }
 
@@ -1951,6 +4209,31 @@ export function readMemoryExtrasCache(
         Number.isFinite(parsed.memoryBooksLastTurn)
           ? Math.max(0, Math.floor(parsed.memoryBooksLastTurn))
           : undefined,
+      workingScratchpad: parsed.workingScratchpad
+        ? sanitizeWorkingScratchpad(parsed.workingScratchpad)
+        : undefined,
+      workingScratchpadByPage: parsed.workingScratchpadByPage
+        ? sanitizeWorkingScratchpadByPage(parsed.workingScratchpadByPage)
+        : undefined,
+      microSummaries: Array.isArray(parsed.microSummaries)
+        ? sanitizeMicroJournalList(parsed.microSummaries)
+        : undefined,
+      macroSummaries: Array.isArray(parsed.macroSummaries)
+        ? sanitizeMacroJournalList(parsed.macroSummaries)
+        : undefined,
+      journalLastSummarizedPage:
+        typeof parsed.journalLastSummarizedPage === 'number' &&
+        Number.isFinite(parsed.journalLastSummarizedPage)
+          ? Math.max(0, Math.floor(parsed.journalLastSummarizedPage))
+          : undefined,
+      longTermShards: Array.isArray(parsed.longTermShards)
+        ? stripVectorsFromLongTermShards(
+            sanitizeLongTermShardList(parsed.longTermShards, cleanKey),
+          )
+        : undefined,
+      npcDossiers: Array.isArray(parsed.npcDossiers)
+        ? sanitizeDynamicNpcDossierList(parsed.npcDossiers)
+        : undefined,
       updatedAt:
         typeof parsed.updatedAt === 'number' ? parsed.updatedAt : Date.now(),
     };
@@ -1962,9 +4245,11 @@ export function readMemoryExtrasCache(
 export function writeMemoryExtrasCache(
   sessionKey: string,
   patch: Partial<MemoryExtrasCachePayload>,
+  options?: { replaceJournal?: boolean },
 ): MemoryExtrasCachePayload {
   const cleanKey = String(sessionKey || '').trim();
   const prev = cleanKey ? readMemoryExtrasCache(cleanKey) : null;
+  const replaceJournal = Boolean(options?.replaceJournal);
   const next: MemoryExtrasCachePayload = {
     coreJournal: patch.coreJournal
       ? sanitizeCoreJournal(patch.coreJournal)
@@ -1975,8 +4260,45 @@ export function writeMemoryExtrasCache(
         : prev?.memoryBooks,
     memoryBooksLastTurn:
       typeof patch.memoryBooksLastTurn === 'number'
-        ? Math.max(prev?.memoryBooksLastTurn || 0, patch.memoryBooksLastTurn)
+        ? replaceJournal
+          ? Math.max(0, Math.floor(patch.memoryBooksLastTurn))
+          : Math.max(prev?.memoryBooksLastTurn || 0, patch.memoryBooksLastTurn)
         : prev?.memoryBooksLastTurn,
+    workingScratchpad:
+      patch.workingScratchpad !== undefined
+        ? sanitizeWorkingScratchpad(patch.workingScratchpad)
+        : prev?.workingScratchpad,
+    workingScratchpadByPage:
+      patch.workingScratchpadByPage !== undefined
+        ? sanitizeWorkingScratchpadByPage(patch.workingScratchpadByPage)
+        : prev?.workingScratchpadByPage,
+    microSummaries:
+      patch.microSummaries !== undefined
+        ? sanitizeMicroJournalList(patch.microSummaries)
+        : prev?.microSummaries,
+    macroSummaries:
+      patch.macroSummaries !== undefined
+        ? sanitizeMacroJournalList(patch.macroSummaries)
+        : prev?.macroSummaries,
+    journalLastSummarizedPage:
+      typeof patch.journalLastSummarizedPage === 'number'
+        ? replaceJournal
+          ? Math.max(0, Math.floor(patch.journalLastSummarizedPage))
+          : Math.max(
+              prev?.journalLastSummarizedPage || 0,
+              Math.floor(patch.journalLastSummarizedPage),
+            )
+        : prev?.journalLastSummarizedPage,
+    longTermShards:
+      patch.longTermShards !== undefined
+        ? stripVectorsFromLongTermShards(
+            sanitizeLongTermShardList(patch.longTermShards, cleanKey),
+          )
+        : prev?.longTermShards,
+    npcDossiers:
+      patch.npcDossiers !== undefined
+        ? sanitizeDynamicNpcDossierList(patch.npcDossiers)
+        : prev?.npcDossiers,
     updatedAt: Date.now(),
   };
 
@@ -1992,6 +4314,68 @@ export function writeMemoryExtrasCache(
     }
   }
   return next;
+}
+
+export function rollbackMemoryExtrasCacheToPage(
+  sessionKey: string,
+  survivingPageCount: number,
+): void {
+  const cleanKey = String(sessionKey || '').trim();
+  if (!cleanKey || typeof window === 'undefined' || !window.localStorage) {
+    return;
+  }
+  const safePages = Math.max(0, Math.floor(survivingPageCount || 0));
+  const prev = readMemoryExtrasCache(cleanKey);
+  if (!prev) return;
+
+  if (safePages === 0) {
+    try {
+      window.localStorage.removeItem(`${MEMORY_EXTRAS_STORAGE_PREFIX}${cleanKey}`);
+    } catch {
+      // ignore
+    }
+    return;
+  }
+
+  const rolled = rollbackHierarchicalJournalToPage(
+    {
+      workingScratchpad: prev.workingScratchpad,
+      workingScratchpadByPage: prev.workingScratchpadByPage,
+      microSummaries: prev.microSummaries,
+      macroSummaries: prev.macroSummaries,
+      journalLastSummarizedPage: prev.journalLastSummarizedPage,
+    },
+    safePages,
+  );
+  const nextBooks = (prev.memoryBooks || []).filter(
+    (b) => typeof b.turnIndex !== 'number' || b.turnIndex < safePages,
+  );
+  const nextJournal =
+    prev.coreJournal &&
+    (prev.coreJournal.lastUpdatedTurn || 0) > safePages
+      ? { ...prev.coreJournal, lastUpdatedTurn: safePages, updatedAt: Date.now() }
+      : prev.coreJournal;
+  const nextShards = (prev.longTermShards || []).filter(
+    (s) => s.pageNumber <= safePages,
+  );
+  const nextDossiers = rollbackNpcDossiersToPage(prev.npcDossiers, safePages);
+
+  writeMemoryExtrasCache(
+    cleanKey,
+    {
+      coreJournal: nextJournal,
+      memoryBooks: nextBooks,
+      memoryBooksLastTurn: Math.min(prev.memoryBooksLastTurn || 0, safePages),
+      workingScratchpad: rolled.workingScratchpad,
+      workingScratchpadByPage: rolled.workingScratchpadByPage,
+      microSummaries: rolled.microSummaries,
+      macroSummaries: rolled.macroSummaries,
+      journalLastSummarizedPage: rolled.journalLastSummarizedPage,
+      longTermShards: nextShards,
+      npcDossiers: nextDossiers,
+    },
+    { replaceJournal: true },
+  );
 }
 
 export function mergeMemoryWithExtrasCache(
@@ -2028,6 +4412,77 @@ export function mergeMemoryWithExtrasCache(
     cached.memoryBooksLastTurn || 0,
   );
 
+  // Merge Working Scratchpad (newer updatedAt or higher lastTurnNumber wins)
+  const statePad = memory.workingScratchpad
+    ? sanitizeWorkingScratchpad(memory.workingScratchpad)
+    : undefined;
+  const cachePad = cached.workingScratchpad
+    ? sanitizeWorkingScratchpad(cached.workingScratchpad)
+    : undefined;
+  let mergedPad = statePad;
+  if (
+    cachePad &&
+    hasWorkingScratchpadContent(cachePad) &&
+    (!statePad ||
+      !hasWorkingScratchpadContent(statePad) ||
+      (cachePad.updatedAt || 0) > (statePad.updatedAt || 0))
+  ) {
+    mergedPad = cachePad;
+  }
+
+  const mergedPadByPage = sanitizeWorkingScratchpadByPage({
+    ...(memory.workingScratchpadByPage || {}),
+    ...(cached.workingScratchpadByPage || {}),
+  });
+
+  // Merge Hierarchical Journal (version with higher journalLastSummarizedPage wins)
+  const stateMacros = sanitizeMacroJournalList(memory.macroSummaries);
+  const cacheMacros = cached.macroSummaries || [];
+  const stateMicros = sanitizeMicroJournalList(memory.microSummaries);
+  const cacheMicros = cached.microSummaries || [];
+  const stateLastPage = computeJournalLastSummarizedPage(
+    stateMacros,
+    stateMicros,
+    memory.journalLastSummarizedPage,
+  );
+  const cacheLastPage = computeJournalLastSummarizedPage(
+    cacheMacros,
+    cacheMicros,
+    cached.journalLastSummarizedPage,
+  );
+  const useCacheJournal =
+    cacheLastPage > stateLastPage ||
+    (cacheLastPage === stateLastPage &&
+      cacheMacros.length + cacheMicros.length >
+        stateMacros.length + stateMicros.length);
+  const mergedMacros = useCacheJournal ? cacheMacros : stateMacros;
+  const mergedMicros = useCacheJournal ? cacheMicros : stateMicros;
+  const mergedLastJournalPage = Math.max(stateLastPage, cacheLastPage);
+
+  const stateShards = sanitizeLongTermShardList(memory.longTermShards, resolvedKey);
+  const cacheShards = sanitizeLongTermShardList(cached.longTermShards, resolvedKey);
+  const mergedShards =
+    cacheShards.length > 0
+      ? stripVectorsFromLongTermShards(
+          mergeLongTermShardsWithFallback(cacheShards, stateShards, resolvedKey),
+        )
+      : stripVectorsFromLongTermShards(stateShards);
+
+  const stateDossiers = sanitizeDynamicNpcDossierList(memory.npcDossiers);
+  const cacheDossiers = sanitizeDynamicNpcDossierList(cached.npcDossiers);
+  const dossierMap = new Map<string, DynamicNpcDossier>();
+  for (const d of [...stateDossiers, ...cacheDossiers]) {
+    const k = normalizeCharacterKey(d.name);
+    if (!k) continue;
+    const prev = dossierMap.get(k);
+    if (!prev || d.lastSeenPage > prev.lastSeenPage || (d.updatedAt || 0) > (prev.updatedAt || 0)) {
+      dossierMap.set(k, d);
+    }
+  }
+  const mergedDossiers = Array.from(dossierMap.values())
+    .sort((a, b) => b.lastSeenPage - a.lastSeenPage || (b.updatedAt || 0) - (a.updatedAt || 0))
+    .slice(0, MAX_DYNAMIC_NPC_DOSSIERS);
+
   return {
     ...memory,
     ...(mergedJournal ? { coreJournal: mergedJournal } : {}),
@@ -2035,6 +4490,115 @@ export function mergeMemoryWithExtrasCache(
     ...(mergedLastBookTurn > 0
       ? { memoryBooksLastTurn: mergedLastBookTurn }
       : {}),
+    workingScratchpad: mergedPad || createEmptyWorkingScratchpad(0),
+    workingScratchpadByPage: mergedPadByPage,
+    microSummaries: mergedMicros,
+    macroSummaries: mergedMacros,
+    journalLastSummarizedPage: mergedLastJournalPage,
+    longTermShards: mergedShards,
+    npcDossiers: mergedDossiers,
+  };
+}
+
+export interface MemoryBackfillBatch {
+  fromPage: number;
+  toPage: number;
+  needsMicro: boolean;
+  needsShards: boolean;
+}
+
+export interface MemoryBackfillPlan {
+  totalPages: number;
+  outsideWindowUpTo: number;
+  batches: MemoryBackfillBatch[];
+  needsScratchpad: boolean;
+  hasPending: boolean;
+}
+
+export function computeMemoryBackfillPlan(options: {
+  totalPages: number;
+  memory?: Partial<MemoryManagerConfig> | null;
+  shards?: LongTermMemoryShard[];
+  forceOverwrite?: boolean;
+}): MemoryBackfillPlan {
+  const totalPages = Math.max(0, Math.floor(options.totalPages || 0));
+  if (totalPages <= 1) {
+    return {
+      totalPages,
+      outsideWindowUpTo: 0,
+      batches: [],
+      needsScratchpad: false,
+      hasPending: false,
+    };
+  }
+
+  const forceOverwrite = Boolean(options.forceOverwrite);
+  const outsideWindowUpTo = Math.max(0, totalPages - 5);
+  const norm = normalizeHierarchicalJournalState(options.memory);
+  const combinedShards = mergeLongTermShardsWithFallback(
+    options.shards || [],
+    options.memory?.longTermShards || [],
+  );
+  const shardPagesSet = new Set<number>();
+  for (const shard of combinedShards) {
+    if (shard && typeof shard.pageNumber === 'number' && shard.pageNumber >= 1) {
+      shardPagesSet.add(Math.floor(shard.pageNumber));
+    }
+  }
+
+  const isRangeCoveredInJournal = (fromP: number, toP: number): boolean => {
+    if (norm.macroSummaries.some((m) => m.fromPage <= fromP && m.toPage >= toP)) {
+      return true;
+    }
+    if (norm.microSummaries.some((mi) => mi.fromPage <= fromP && mi.toPage >= toP)) {
+      return true;
+    }
+    return false;
+  };
+
+  const batches: MemoryBackfillBatch[] = [];
+  for (let fromPage = 1; fromPage <= totalPages; fromPage += MICRO_JOURNAL_BATCH_PAGES) {
+    const toPage = Math.min(totalPages, fromPage + MICRO_JOURNAL_BATCH_PAGES - 1);
+    const isFull5OutsideWindow =
+      toPage - fromPage + 1 === MICRO_JOURNAL_BATCH_PAGES &&
+      toPage <= outsideWindowUpTo;
+    const needsMicro =
+      isFull5OutsideWindow && (forceOverwrite || !isRangeCoveredInJournal(fromPage, toPage));
+
+    let hasAnyShardInRange = false;
+    if (!forceOverwrite) {
+      for (let p = fromPage; p <= toPage; p += 1) {
+        if (shardPagesSet.has(p)) {
+          hasAnyShardInRange = true;
+          break;
+        }
+      }
+    }
+    const needsShards = forceOverwrite || !hasAnyShardInRange;
+
+    if (needsMicro || needsShards) {
+      batches.push({
+        fromPage,
+        toPage,
+        needsMicro,
+        needsShards,
+      });
+    }
+  }
+
+  const pad = norm.workingScratchpad;
+  const needsScratchpad =
+    totalPages > 1 &&
+    (forceOverwrite ||
+      !hasWorkingScratchpadContent(pad) ||
+      (pad.lastTurnNumber || 0) < Math.max(1, totalPages - 1));
+
+  return {
+    totalPages,
+    outsideWindowUpTo,
+    batches,
+    needsScratchpad,
+    hasPending: batches.length > 0 || needsScratchpad,
   };
 }
 

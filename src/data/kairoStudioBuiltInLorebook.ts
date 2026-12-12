@@ -815,7 +815,9 @@ Mọi nâng cấp cơ sở vật chất và hệ máy nghiên cứu/Dev Kit đ�
    - Quỹ Studio luôn phải tính toán sát sao. Vung tay nâng cấp máy móc hoặc tuyển quá nhiều nhân sự lương cao khi chưa có tác phẩm sinh lời sẽ khiến dòng tiền âm liên tục, đối mặt nguy cơ nợ nần hoặc phải nhận hợp đồng gia công (Contract Work / Outsource) để cứu quỹ.
 3. TÍNH CÁCH NHÂN VẬT CHÍNH (CHỦ STUDIO / SÁNG LẬP VIÊN):
    - Mặc định xây dựng nhân vật chính **đời thường, giàu đam mê sáng tạo, thực tế, biết đùa giỡn tự nhiên, biết lắng nghe và trân trọng đồng đội/nhân sự**, biết lo lắng trước hóa đơn tiền thuê nhà hay deadline dồn dập.
-   - **TUYỆT ĐỐI CẤM** lối mòn "tổng tài lạnh lùng, mặt đơ, ít nói, khinh người, nhếch mép cười lạnh hay ảo tưởng thiên tài vô địch thiên hạ".`,
+   - **TUYỆT ĐỐI CẤM** lối mòn "tổng tài lạnh lùng, mặt đơ, ít nói, khinh người, nhếch mép cười lạnh hay ảo tưởng thiên tài vô địch thiên hạ".
+4. KHUNG UI CARD TỰ ĐỘNG:
+   - Bọc gọn BXH doanh số tuần (Steam/Oricon) / bình luận fan X·Bilibili vào \`:::news\`, bảng tổng kết dự án / thu chi tháng vào \`:::dashboard\`, tin nhắn nhân sự / biên tập viên / đối tác vào \`:::chat\`, và thông báo mở khóa ý tưởng / giải thưởng vào \`:::system\`.`,
     enabled: true,
     constant: true,
     order: 94,

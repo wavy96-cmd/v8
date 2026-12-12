@@ -597,6 +597,7 @@ export function buildWebnovelProfilePromptBlock(
     `- Nhân vật chính trong tiểu thuyết: ${profile.novelMainCharacters}`,
     `- Trợ lý viết lách AI đang bật: ${assistant.name} (khung <fate_ui> :::${assistant.blockTag}, tiền tố ${assistant.speakerPrefix})`,
     `- Văn phong chính văn đang chọn: ${stylePkg.label} (${stylePkg.authorName})`,
+    '- Khung UI Card tự động bổ sung: bọc bình luận độc giả / BXH Nguyệt Phiếu · Hot Search Khởi Điểm vào `:::news`, tin nhắn biên tập viên / nhóm tác giả vào `:::chat`, và bảng hậu đài tác giả · thu nhập bản quyền vào `:::dashboard`.',
   ].join('\n');
 }
 

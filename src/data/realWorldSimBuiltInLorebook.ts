@@ -523,7 +523,9 @@ const REAL_WORLD_SIM_LORE_SEEDS: RawRealWorldSimLoreSeed[] = [
    - Cấm tự ý thêm yếu tố siêu nhiên/giả tưởng chưa được {{user}} tuyên bố hoặc suy ra từ thiết lập đã khóa.
 2. Hệ thống Thời gian Thực tế:
    - Chỉ có một nguồn sự thật thời gian duy nhất (Ngày/Tháng/Năm · Thứ · Giờ:Phút). Thời gian trôi theo tiêu hao thực tế: trò chuyện ngắn (+5–15 phút), bữa ăn (+30–60 phút), hẹn hò/xã giao (+2–4 giờ), một ngày làm việc (+8–10 giờ), giấc ngủ (+6–8 giờ).
-   - Khi thời gian bước qua chu kỳ mới (qua bữa ăn, đêm khuya, đầu tháng trả tiền thuê nhà/hóa đơn, kỳ lương), hệ thống tự động kết toán thu chi, hồi phục/mệt mỏi và nhịp đập cuộc sống của các NPC.`,
+   - Khi thời gian bước qua chu kỳ mới (qua bữa ăn, đêm khuya, đầu tháng trả tiền thuê nhà/hóa đơn, kỳ lương), hệ thống tự động kết toán thu chi, hồi phục/mệt mỏi và nhịp đập cuộc sống của các NPC.
+3. Khung UI Card Tự Động:
+   - Bọc gọn tin nhắn điện thoại / nhóm chat vào \`:::chat\`, bảng tin địa phương & thế giới (5+3) / mạng xã hội vào \`:::news\`, bảng thu chi · tài chính cá nhân vào \`:::dashboard\`, và thông báo năng lực đặc biệt (chỉ khi Bàn Tay Vàng đang bật) vào \`:::system\`.`,
   },
   {
     uid: 1,

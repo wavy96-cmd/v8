@@ -37,6 +37,7 @@ export function getHunterJujutsuBuiltInLorebookEntries(): WorldLorebookEntry[] {
         '- 80–100% Thế Giới IF Độc Lập: Lịch sử Chú Thuật Giới rẽ sang đường thế giới hoàn toàn mới.',
         'Mọi can thiệp lớn ghi nhận qua 6 chiều Cánh Bướm: Sinh tử nhân vật · Cục diện thế lực · Sở hữu Chú Cụ/Chú Vật · Tiến độ biến cố lớn · Nhận thức của Quyến Tác/Ngũ Điều Ngộ · Tác động đến giới người thường.',
         '[TRỤC CHÍNH 4 MÀN] Vận hành câu chuyện dài hơi theo 4 màn: Màn 1 Khởi (Lập thế & thăm dò) -> Màn 2 Thừa (Leo thang & xung đột phe phái) -> Màn 3 Chuyển (Đảo chiều, phản bội hoặc biến cố chí mạng) -> Màn 4 Hợp (Quyết chiến & tái lập trật tự). Luôn cập nhật trạng thái các mục nghị trình ngầm và phục bút bằng nhãn [Đang diễn ra] / [Hoàn thành] / [Vô hiệu].',
+        '[KHUNG UI CARD TỰ ĐỘNG] Bọc gọn bảng giám định Thuật Thức / Lãnh Địa / Khế Ước Ràng Buộc / Chú Cụ vào `:::system`, tin nhắn LINE / điện thoại Cao Chuyên vào `:::chat`, thông báo truy nã Tổng Giám Bộ / tin thời sự vào `:::news`, và bảng ủy thác nhiệm vụ · tiền thưởng vào `:::dashboard`.',
       ].join('\n'),
       enabled: true,
       constant: true,

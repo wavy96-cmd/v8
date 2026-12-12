@@ -441,6 +441,7 @@ export function buildApocalypseProfilePromptBlock(
     `- Bàn Tay Vàng: ${effectiveGF}${profile.familyTier === 'top' ? ' (TUYỆT ĐỐI KHÔNG tự cấp Bàn Tay Vàng vì Gia Cảnh = Tầng Đỉnh)' : ' (tuân thủ hệ thống cấp độ Lv.1–Lv.10 trong Đồ Giám Bàn Tay Vàng)'}.`,
     ...(gapNote ? [`- ${gapNote}`] : []),
     '- Quy tắc bất biến: Mốc thời gian bắt đầu 2026-03-01 08:00 (Thời Kỳ Cảnh Báo · Còn Lại 30 Ngày); bộ máy nhà nước và Kế Hoạch Hỏa Chủng vẫn vận hành; nhiệt độ cực hạn -40°C~-80°C.',
+    `- Khung UI Card tự động: bọc cảnh báo nhiệt độ / sinh tồn${profile.familyTier === 'top' ? '' : ' / Bàn Tay Vàng'} vào \`:::system\`, tin nhắn nhóm cư dân / bộ đàm khẩn cấp vào \`:::chat\`, thông báo Kế Hoạch Hỏa Chủng / đài phát thanh Khu Tị Nạn vào \`:::news\`, và bảng kiểm kê vật tư vào \`:::dashboard\`.`,
   ].join('\n');
 }
 

@@ -21,9 +21,14 @@ import {
   type CustomImageFormatMode,
   type DouluoEraId,
   type DramaLevel,
+  type DynamicNpcDossier,
   type ImageProvider,
+  type LongTermMemoryShard,
+  type MacroJournalEntry,
   type MemoryEntry,
   type MemoryEntryCategory,
+  type MemoryManagerConfig,
+  type MicroJournalEntry,
   type PortraitGenProgress,
   type ProdigyTier,
   type ReferenceComparisonResult,
@@ -31,6 +36,7 @@ import {
   type StoryImageConfig,
   type StoryImagePosition,
   type Turn,
+  type WorkingScratchpadState,
   type WorldGenreId,
   type WorldLorebookEntry,
   type WorldSetupNpcDraft,
@@ -268,27 +274,61 @@ import {
   buildActiveArcsPromptBlock,
   buildAutoMemoryBooksPromptBlock,
   buildCoreJournalPromptBlock,
+  buildDynamicNpcDossierPromptBlock,
+  buildHierarchicalJournalPromptBlock,
+  buildHybridLongTermRagPromptBlock,
+  buildLocalMacroChapterSummary,
+  buildLocalMicroJournalEntry,
+  buildLocalPageShardsFallback,
   buildLongTermMemoryContextBlock,
   buildVectorRagPromptBlock,
+  buildWorkingScratchpadPromptBlock,
+  computeMemoryBackfillPlan,
   DEFAULT_MEMORY_ARC,
+  deleteLongTermMemoriesInRange,
   detectMentionedEntities,
+  ensureNpcRouteShardPrefix,
   extractLocalMemoryBooksFromTurns,
+  extractLocalWorkingScratchpad,
+  extractLocationFromMvuState,
   extractMemoryKeywords,
+  filterContextAwareNpcDossiers,
+  getLongTermMemoriesBySession,
   getSessionVectorMemoryRecords,
   hasCoreJournalContent,
+  hasWorkingScratchpadContent,
+  hybridRetrieveLongTermMemories,
+  MACRO_JOURNAL_MERGE_BATCH,
   matchAutoMemoryBooks,
   MAX_WITNESSES_PER_ENTRY,
   mergeAutoMemoryBooks,
+  mergeLongTermShardsWithFallback,
   mergeMemoryWithExtrasCache,
+  mergeUpdatedNpcDossiers,
+  MICRO_JOURNAL_BATCH_PAGES,
+  normalizeHierarchicalJournalState,
   normalizeMemoryArcName,
   normalizeMemoryArcStatus,
+  normalizeMemoryTextKey,
+  resolveTargetShardRangeForPage,
   sanitizeAutoMemoryBooks,
   sanitizeCoreJournal,
+  sanitizeDynamicNpcDossierList,
   sanitizeEntityList,
+  sanitizeLongTermMemoryShard,
+  sanitizeLongTermShardList,
+  sanitizeMacroJournalList,
+  sanitizeMemoryLocation,
+  sanitizeMicroJournalList,
+  sanitizeWorkingScratchpad,
+  sanitizeWorkingScratchpadByPage,
   searchVectorMemoriesLocally,
   setLastActiveMemorySessionKey,
+  stripVectorsFromLongTermShards,
+  upsertLongTermMemoryShards,
   upsertVectorMemoryRecords,
   writeMemoryExtrasCache,
+  type LongTermMemorySearchHit,
   type VectorMemoryRecord,
   type VectorMemorySearchHit,
 } from './longTermMemory';
@@ -1867,7 +1907,10 @@ export function estimateMessagesListTokens(msgs: ChatMessage[]): number {
 export function buildMessagesPayload(
   state: ArkState,
   turnIndex: number,
-  options?: { vectorRagHits?: VectorMemorySearchHit[] },
+  options?: {
+    vectorRagHits?: VectorMemorySearchHit[];
+    hybridRagHits?: LongTermMemorySearchHit[];
+  },
 ): ChatMessage[] {
   const msgs: ChatMessage[] = [];
   const contextBudgetTokens = resolveEffectiveContextSize(state.config);
@@ -1876,7 +1919,9 @@ export function buildMessagesPayload(
   let auxMemoryMsgIdx = -1;
   let auxMemoryBooksMsgIdx = -1;
   let auxVectorRagMsgIdx = -1;
+  let auxNpcDossiersMsgIdx = -1;
   let auxChronicleMsgIdx = -1;
+  let auxJournalMsgIdx = -1;
   let auxPortraitsMsgIdx = -1;
   const historyMsgEntries: Array<{
     msgIdx: number;
@@ -1968,10 +2013,39 @@ export function buildMessagesPayload(
   }
 
   if (activeComp) {
+    const compActionAndRagHaystack = [
+      state.turns[turnIndex]?.user || '',
+      state.turns[turnIndex]?.imageCaption || '',
+      ...((state.turns || []).slice(Math.max(0, turnIndex - 3), turnIndex)).map(
+        (t) => `${t?.user || ''} ${t?.assistant || ''}`,
+      ),
+      ...((options?.hybridRagHits || []).map(
+        (h) => `${h.shard.content} ${(h.shard.npcs || []).join(' ')}`,
+      )),
+    ]
+      .join(' ')
+      .toLowerCase();
+    const presentScratchpadNpcKeys = new Set(
+      (state.memory?.workingScratchpad?.presentNpcs || [])
+        .map((n) => normalizeCharacterKey(n))
+        .filter(Boolean),
+    );
+    const shouldCompactOffSceneCompNpcs =
+      turnIndex > 0 && Array.isArray(activeComp.npcs) && activeComp.npcs.length > 4;
+
     const npcLines =
       Array.isArray(activeComp.npcs) && activeComp.npcs.length
         ? activeComp.npcs
             .map((n) => {
+              const npcKey = normalizeCharacterKey(n.name || '');
+              const isNpcRelevantNow =
+                !shouldCompactOffSceneCompNpcs ||
+                presentScratchpadNpcKeys.has(npcKey) ||
+                (n.name?.trim() &&
+                  compActionAndRagHaystack.includes(n.name.trim().toLowerCase()));
+              if (!isNpcRelevantNow) {
+                return `- ${n.name || 'NPC'}${n.role ? ` (${n.role})` : ''} [Đang ở bối cảnh khác — tóm tắt]`;
+              }
               const effectiveAge =
                 n.age?.trim() ||
                 computeAgeFromBirthday(n.birthday, state.memory?.storyClock);
@@ -2784,6 +2858,11 @@ export function buildMessagesPayload(
             ? 6400
             : 4800;
 
+    const hasHierarchicalJournalContent =
+      (memCfg.macroSummaries?.length || 0) +
+        (memCfg.microSummaries?.length || 0) >
+      0;
+
     const longTermBlock = buildLongTermMemoryContextBlock({
       memory: memCfg,
       activeCharacterNames: activeNamesForMem,
@@ -2792,7 +2871,8 @@ export function buildMessagesPayload(
       currentTurnIndex: turnIndex,
       maxEntries: longTermMaxEntries,
       maxChars: longTermMaxChars,
-      includeRollingSummary: true,
+      // Avoid duplicating old-turn narrative overview once Tier-2 Hierarchical Rolling Journal is active
+      includeRollingSummary: !hasHierarchicalJournalContent,
       includeActiveArcs: false,
       compactMode: false,
       coreCharacterTraits: coreCharacterTraitsForMem,
@@ -2828,7 +2908,18 @@ export function buildMessagesPayload(
       }
     }
 
-    // Dynamic Keyword-Triggered Auto Memory Books (matches current action + immediately preceding turn)
+    // Hybrid RAG Long-Term Memory Retrieval (Top 4 shards strictly outside 5-turn sliding window, < 600 tokens)
+    const maxOutsideWindowPage = Math.max(0, turnIndex - SLIDING_RAW_WINDOW_MAX);
+    const hybridHits = (options?.hybridRagHits || []).filter(
+      (h) =>
+        h?.shard &&
+        maxOutsideWindowPage >= 1 &&
+        h.shard.pageNumber >= 1 &&
+        h.shard.pageNumber <= maxOutsideWindowPage,
+    );
+    const hybridHitPages = new Set(hybridHits.map((h) => h.shard.pageNumber));
+
+    // Dynamic Keyword-Triggered Auto Memory Books (outside 5-turn sliding window & deduplicated against Hybrid RAG hits)
     const prevTurnForBooks =
       turnIndex > 0 ? state.turns[turnIndex - 1] : undefined;
     const bookQueryText = [
@@ -2844,8 +2935,19 @@ export function buildMessagesPayload(
     ]
       .filter(Boolean)
       .join('\n');
+    const olderBooksOnly = (memCfg.memoryBooks || []).filter((b) => {
+      if (typeof b.turnIndex === 'number') {
+        if (b.turnIndex >= Math.max(0, turnIndex - SLIDING_RAW_WINDOW_MAX)) {
+          return false;
+        }
+        if (hybridHitPages.has(b.turnIndex + 1)) {
+          return false;
+        }
+      }
+      return true;
+    });
     const matchedBooks = matchAutoMemoryBooks(
-      memCfg.memoryBooks,
+      olderBooksOnly,
       bookQueryText,
       6,
     );
@@ -2866,24 +2968,99 @@ export function buildMessagesPayload(
       }
     }
 
-    // Browser Vector RAG (Top-3 Semantic / Keyword-Fallback Memories retrieved asynchronously for this turn)
-    const rawVectorRagBlock =
-      options?.vectorRagHits && options.vectorRagHits.length > 0
-        ? buildVectorRagPromptBlock(options.vectorRagHits)
-        : '';
-    if (rawVectorRagBlock) {
-      const cleanedVectorRag = eidolonMetaForContextScrub
+    const rawHybridRagBlock =
+      hybridHits.length > 0
+        ? buildHybridLongTermRagPromptBlock(hybridHits)
+        : options?.vectorRagHits && options.vectorRagHits.length > 0
+          ? buildVectorRagPromptBlock(options.vectorRagHits)
+          : '';
+    if (rawHybridRagBlock) {
+      const cleanedHybridRag = eidolonMetaForContextScrub
         ? scrubEidolonDriftedText(
-            rawVectorRagBlock,
+            rawHybridRagBlock,
             eidolonMetaForContextScrub,
             eidolonHistorySliceForContext,
           )
-        : rawVectorRagBlock;
-      if (cleanedVectorRag) {
+        : rawHybridRagBlock;
+      if (cleanedHybridRag) {
         auxVectorRagMsgIdx = msgs.length;
-        msgs.push({ role: 'system', content: cleanedVectorRag });
+        msgs.push({ role: 'system', content: cleanedHybridRag });
       }
     }
+
+    // Dynamic Context-Aware NPC Dossiers (ONLY present NPCs, last 3 pages, or named in action / Top-4 RAG)
+    const presentNpcForDossier = Array.from(
+      new Set([
+        ...activeNamesForMem,
+        ...(memCfg.workingScratchpad?.presentNpcs || []),
+      ]),
+    );
+    const contextNpcDossiers = filterContextAwareNpcDossiers({
+      dossiers: memCfg.npcDossiers,
+      presentNpcNames: presentNpcForDossier,
+      recentTurnsForLast3Pages: (state.turns || []).slice(
+        Math.max(0, turnIndex - 3),
+        turnIndex,
+      ),
+      currentActionText: `${curTurnForMem?.user || ''} ${curTurnForMem?.imageCaption || ''}`,
+      retrievedShards: hybridHits.map((h) => h.shard),
+      currentPageNumber: turnIndex + 1,
+      mcName: effectiveMcForMem,
+    });
+    const rawNpcDossierBlock =
+      buildDynamicNpcDossierPromptBlock(contextNpcDossiers);
+    if (rawNpcDossierBlock) {
+      const cleanedNpcDossierBlock = eidolonMetaForContextScrub
+        ? scrubEidolonDriftedText(
+            rawNpcDossierBlock,
+            eidolonMetaForContextScrub,
+            eidolonHistorySliceForContext,
+          )
+        : rawNpcDossierBlock;
+      if (cleanedNpcDossierBlock) {
+        auxNpcDossiersMsgIdx = msgs.length;
+        msgs.push({ role: 'system', content: cleanedNpcDossierBlock });
+      }
+    }
+
+    const contextNpcDossierKeys = new Set(
+      contextNpcDossiers.map((d) => normalizeCharacterKey(d.name)).filter(Boolean),
+    );
+    const recent3TextForStates = (state.turns || [])
+      .slice(Math.max(0, turnIndex - 3), turnIndex)
+      .map((t) => `${t?.user || ''} ${t?.assistant || ''}`)
+      .join(' ')
+      .toLowerCase();
+    const actionAndRagForStates = [
+      curTurnForMem?.user || '',
+      curTurnForMem?.imageCaption || '',
+      ...hybridHits.map((h) => `${h.shard.content} ${(h.shard.npcs || []).join(' ')}`),
+    ]
+      .join(' ')
+      .toLowerCase();
+    const isNpcStateContextuallyActive = (s: CharacterStateSnapshot): boolean => {
+      if (s.isMc) return true;
+      const stKey = normalizeCharacterKey(s.name);
+      if (
+        activeNameKeySet.has(stKey) ||
+        contextNpcDossierKeys.has(stKey) ||
+        (memCfg.workingScratchpad?.presentNpcs || []).some(
+          (p) => normalizeCharacterKey(p) === stKey,
+        )
+      ) {
+        return true;
+      }
+      if (typeof s.lastTurnIndex === 'number' && s.lastTurnIndex >= Math.max(0, turnIndex - 3)) {
+        return true;
+      }
+      const lowerName = (s.name || '').trim().toLowerCase();
+      if (lowerName.length >= 2) {
+        if (recent3TextForStates.includes(lowerName) || actionAndRagForStates.includes(lowerName)) {
+          return true;
+        }
+      }
+      return false;
+    };
 
     const allowedRosterForPrompt = buildAllowedRosterKeys(
       activeComp,
@@ -2908,7 +3085,15 @@ export function buildMessagesPayload(
       : [];
 
     if (validStatesForPrompt.length > 0) {
-      const sortedStates = [...validStatesForPrompt].sort((a, b) => {
+      const contextualStates =
+        turnIndex > 0
+          ? validStatesForPrompt.filter((s) => isNpcStateContextuallyActive(s))
+          : validStatesForPrompt;
+      const statesToRender =
+        contextualStates.length > 0
+          ? contextualStates
+          : validStatesForPrompt.slice(0, 6);
+      const sortedStates = [...statesToRender].sort((a, b) => {
         const aPresent = activeNameKeySet.has(normalizeCharacterKey(a.name))
           ? 1
           : 0;
@@ -2919,7 +3104,7 @@ export function buildMessagesPayload(
         if (a.isMc !== b.isMc) return a.isMc ? -1 : 1;
         return (b.updatedAt || 0) - (a.updatedAt || 0);
       });
-      const stateLines = sortedStates.slice(0, 14).map((s) => {
+      const stateLines = sortedStates.slice(0, 12).map((s) => {
         const stKey = normalizeCharacterKey(s.name);
         const roleTag = mainSwitchCtx.isSwitched
           ? activeSwitchedMainKey && stKey === activeSwitchedMainKey
@@ -3254,18 +3439,35 @@ export function buildMessagesPayload(
   for (const m of state.tawaPreset.modules) {
     if (!m || !m.enabled || isRemovedLegacyPresetModule(m)) continue;
     if (m.content === 'Chat History') {
-      // Sliding Window (8–10 recent raw turns kept verbatim; older turns roll into
-      // ReMemory Core Journal, Auto Memory Books, Chronicle, and Browser Vector RAG).
+      // Smart Sliding Window: giữ nguyên văn tối đa 5 lượt (trang) gần nhất để giữ độ mượt mạch văn;
+      // các trang cũ hơn tự động nén vào Sổ Nhật Ký 5 trang & Tóm Tắt Chương 25 trang.
       const configuredTurns =
         typeof state.context.historyTurns === 'number' &&
         Number.isFinite(state.context.historyTurns) &&
         state.context.historyTurns > 0
           ? state.context.historyTurns
-          : 10;
-      const effectiveHistoryTurns = Math.min(10, Math.max(8, configuredTurns));
+          : 5;
+      const effectiveHistoryTurns = Math.min(5, Math.max(1, configuredTurns));
       const start = Math.max(0, turnIndex - effectiveHistoryTurns);
-      // Keep the entire 8–10 turn sliding window verbatim (only stripping internal <scene_audit> tags)
       const verbatimStart = start;
+
+      // Inject Hierarchical Rolling Journal right BEFORE the 5-turn raw history window
+      const rawHierarchicalJournalBlock = memCfg?.enabled
+        ? buildHierarchicalJournalPromptBlock(memCfg)
+        : '';
+      if (rawHierarchicalJournalBlock) {
+        const cleanedJournalBlock = eidolonMetaForContextScrub
+          ? scrubEidolonDriftedText(
+              rawHierarchicalJournalBlock,
+              eidolonMetaForContextScrub,
+              eidolonHistorySliceForContext,
+            )
+          : rawHierarchicalJournalBlock;
+        if (cleanedJournalBlock) {
+          auxJournalMsgIdx = msgs.length;
+          msgs.push({ role: 'system', content: cleanedJournalBlock });
+        }
+      }
 
       // Compute total char volume of older turns outside the 8-turn verbatim recency window
       let olderTurnsTotalChars = 0;
@@ -4167,10 +4369,10 @@ export function buildMessagesPayload(
     ].join('\n'),
   });
 
-  // Guided UI frame rule sent on every turn (supports :::dashboard frames without raw {Cao|}/{Thang|} tokens)
+  // Guided UI Card auto-framing rule sent on every turn for ALL worlds
   msgs.push({
     role: 'system',
-    content: buildFateUiDisplayFrameRuleBlock(),
+    content: buildFateUiDisplayFrameRuleBlock(state.world?.genre),
   });
 
   // 4-BAR LYRIC PACING HARD LOCK — MUST BE AT THE VERY END OF SYSTEM PROMPT
@@ -4190,7 +4392,26 @@ export function buildMessagesPayload(
     });
   }
 
-  // HIGH-ATTENTION PRE-TURN MEMORY LAYER (ReMemory Core Journal + Active Arcs + Witnesses Iron Rule + <scene_audit> self-check)
+  // HIGH-ATTENTION PRE-TURN MEMORY LAYER (Working Scratchpad + ReMemory Core Journal + Active Arcs + Witnesses Iron Rule + <scene_audit> self-check)
+  const mcFallbackLocForPad =
+    memCfg?.characterStates?.find((s) => s.isMc)?.location ||
+    state.world?.name ||
+    '';
+  const rawWorkingScratchpadBlock = memCfg?.enabled
+    ? buildWorkingScratchpadPromptBlock(memCfg.workingScratchpad, {
+        mcName: activeMcNameForEarlyCheck,
+        fallbackMcLocation: mcFallbackLocForPad,
+      })
+    : '';
+  const workingScratchpadBlock =
+    rawWorkingScratchpadBlock && eidolonMetaForContextScrub
+      ? scrubEidolonDriftedText(
+          rawWorkingScratchpadBlock,
+          eidolonMetaForContextScrub,
+          eidolonHistorySliceForContext,
+        )
+      : rawWorkingScratchpadBlock;
+
   const rawCoreJournalBlock = memCfg?.enabled
     ? buildCoreJournalPromptBlock(memCfg.coreJournal)
     : '';
@@ -4218,6 +4439,7 @@ export function buildMessagesPayload(
   msgs.push({
     role: 'system',
     content: [
+      workingScratchpadBlock,
       coreJournalBlock,
       activeArcsBlock,
       '[ĐIỀU LUẬT THÉP VỀ NHÂN CHỨNG (WITNESSES) & NGHI THỨC KIỂM TRA TRƯỚC KHI VIẾT <scene_audit>]',
@@ -4229,6 +4451,23 @@ export function buildMessagesPayload(
       '- Nhân chứng: [Ai đã thấy sự việc trên — cấm giả vờ không biết]',
       '</scene_audit>',
       'Ngay sau thẻ đóng </scene_audit>, viết thẳng vào chính văn tự sự bình thường (không lặp lại nội dung kiểm tra vào lời kể).',
+      '[QUY TẮC NHẤT QUÁN TÀI SẢN & CẤP BẬC NPC]',
+      '- ĐỐI CHIẾU TÀI SẢN THỰC TẾ: Trước khi miêu tả bất kỳ NPC nào mua sắm, đấu giá, trả giá hoặc nảy sinh suy nghĩ tiêu tiền, BẮT BUỘC đối chiếu mục `Tài sản & Vật tư hiện có` trong Hồ sơ NPC Động và diễn biến các trang trước.',
+      '- CẤM BUFF TIỀN VÔ CĂN CỨ: TUYỆT ĐỐI CẤM tự ý buff tài sản/ngân lượng của NPC tại đấu giá trường, cửa hàng hay giao dịch; sức chi tiêu phải khớp chặt với cấp bậc, địa vị, cảnh giới và nguồn thu đã có.',
+      '- TIẾNG LÒNG CHÂN THỰC VỀ TÚI TIỀN: Các dòng độc thoại nội tâm trong `[💗 Tiếng lòng]` (`<wave_mind>` hoặc chữ nghiêng nội tâm) liên quan đến tiền bạc, mua bán, giá cả phải phản ánh trung thực số dư và khả năng chi trả thực tế của nhân vật tại thời điểm đó.',
+      '[QUY TẮC NHẤT QUÁN ĐỊA LÝ & DI CHUYỂN NPC]',
+      '- ĐỐI CHIẾU TỌA ĐỘ TRƯỚC KHI VIẾT: Trước khi viết cảnh có mặt bất kỳ NPC nào hoặc viết khối `[Thế giới song song]`, BẮT BUỘC đối chiếu `Vị trí địa lý hiện tại` của NPC đó trong Hồ sơ NPC Động và diễn biến các trang trước.',
+      '- CẤM DỊCH CHUYỂN TỨC THỜI: TUYỆT ĐỐI CẤM để NPC tự nhiên xuất hiện ở một châu lục, thành thị hay vùng đất khác với vị trí đã ghi nhận ở lượt trước nếu chưa đủ thời gian di chuyển thực tế và không có sự kiện hành trình giải thích rõ ràng.',
+      '- TỌA ĐỘ TRONG [Thế giới song song]: Mọi hoạt động của từng NPC trong khối `[Thế giới song song]` ở cuối lượt phải diễn ra đúng tại tọa độ địa lý hiện tại của NPC đó.',
+      '[TUÂN THỦ TUYỆT ĐỐI Ý ĐỒ HÀNH ĐỘNG & CHỈ THỊ (...) CỦA NGƯỜI CHƠI]',
+      '- MỆNH LỆNH CỐT TRUYỆN TỐI CAO: Mọi ghi chú chỉ đạo trong ngoặc đơn `(...)` hoặc lệnh hành động trực tiếp của người chơi là mệnh lệnh tối cao.',
+      '- CẤM TỰ Ý THA MẠNG / LÀM MỀM LÒNG: Khi người chơi đã ra lệnh hạ sát, diệt khẩu hoặc đoạt bảo: TUYỆT ĐỐI CẤM tự ý làm mềm lòng nhân vật chính (cho tha mạng, giảng đạo lý, do dự vô lý, hay để mục tiêu trốn thoát bằng trùng hợp ngẫu nhiên). Phải kết liễu dứt khoát và thu chiến lợi phẩm đúng theo ý đồ người chơi.',
+      '- [LOGIC DIỆT KHẨU & KHÔNG ĐỂ LẠI NHÂN CHỨNG]: Nhân vật chính hành xử lý trí, thực tế và biết tính toán hậu quả (không vô cớ gây sự khi không cần thiết, nhưng một khi đã chủ động ra tay cướp đoạt, phục kích hoặc hạ sát đoạt bảo thì TUYỆT ĐỐI KHÔNG bao giờ tha sống nhân chứng kiểu "nộp túi trữ vật rồi cút đi"). Trong bối cảnh tu tiên/giang hồ, để kẻ thù hoặc nhân chứng sống sót rời đi sau khi cướp đoạt đồng nghĩa với việc tự làm lộ tung tích và rước họa sát thân — do đó mọi hành động đoạt bảo hoặc phản sát đều phải triệt để diệt khẩu và xóa sạch dấu vết.',
+      '[QUY TẮC ÁP ĐẢO CẢNH GIỚI TU TIÊN / THỰC LỰC]',
+      '- KHOẢNG CÁCH SINH TỬ 1 ĐẠI CẢNH GIỚI: Chênh lệch 1 đại cảnh giới (ví dụ Trúc Cơ đối đầu Luyện Khí) là khoảng cách sinh tử tuyệt đối về thần thức, linh lực áp chế và tốc độ.',
+      '- KHÓA CHẶT & ĐOẠT MẠNG KẺ YẾU: Khi tu sĩ cấp cao (như Trúc Cơ Trung/Hậu Kỳ) ra tay toàn lực với tu sĩ thấp hơn cả đại cảnh giới (như Luyện Khí): thần thức khóa chặt mục tiêu khiến đối phương không thể chạy trốn, một đòn đủ đoạt mạng hoặc phế bỏ hoàn toàn — CẤM viết cảnh kẻ yếu hơn dễ dàng thoát thân dưới tay cường giả trừ khi có pháp bảo truyền tống cấp cao hoặc cường giả cùng cấp can thiệp.',
+      '[CẤM TẨY TRẮNG TÍNH CÁCH NHÂN VẬT CHÍNH]',
+      '- Không tự ý áp đặt đạo đức hiện đại hay sự nhân từ giả tạo lên nhân vật chính khi bối cảnh là giới tu tiên cá lớn nuốt cá bé; hành xử phải lạnh lùng, thực tế và nhất quán với quyết định của người chơi.',
     ]
       .filter(Boolean)
       .join('\n\n'),
@@ -4319,10 +4558,10 @@ export function buildMessagesPayload(
       new Set(historyMsgEntries.map((h) => h.turnIdx)),
     ).sort((a, b) => a - b);
 
-    // Stage 1: Drop oldest Chat History turns outside the most recent 6 turns
+    // Stage 1: Drop oldest Chat History turns outside the most recent 4 turns
     for (const tIdx of distinctHistoryTurns) {
       if (totalTokens <= effectiveInputBudget) break;
-      if (tIdx >= turnIndex - 6) break;
+      if (tIdx >= turnIndex - 4) break;
       droppedTurnIndices.add(tIdx);
       for (const h of historyMsgEntries) {
         if (h.turnIdx === tIdx) dropMsgAt(h.msgIdx);
@@ -4403,6 +4642,9 @@ export function buildMessagesPayload(
       if (auxChronicleMsgIdx >= 0) dropMsgAt(auxChronicleMsgIdx);
     }
     if (totalTokens > effectiveInputBudget) {
+      if (auxNpcDossiersMsgIdx >= 0) dropMsgAt(auxNpcDossiersMsgIdx);
+    }
+    if (totalTokens > effectiveInputBudget) {
       if (auxMemoryBooksMsgIdx >= 0) dropMsgAt(auxMemoryBooksMsgIdx);
     }
     if (totalTokens > effectiveInputBudget) {
@@ -4410,6 +4652,9 @@ export function buildMessagesPayload(
     }
     if (totalTokens > effectiveInputBudget) {
       if (auxMemoryMsgIdx >= 0) dropMsgAt(auxMemoryMsgIdx);
+    }
+    if (totalTokens > effectiveInputBudget) {
+      if (auxJournalMsgIdx >= 0) dropMsgAt(auxJournalMsgIdx);
     }
     if (totalTokens > effectiveInputBudget) {
       for (const tIdx of distinctHistoryTurns) {
@@ -4819,12 +5064,27 @@ function buildEidolonNoAutoCurrencyConversionRule(): string {
   ].join('\n');
 }
 
-function buildFateUiDisplayFrameRuleBlock(): string {
+function buildFateUiDisplayFrameRuleBlock(genre?: string): string {
+  const wuxiaOrGenericHint =
+    genre === 'wuxia'
+      ? '- Gợi ý khung cho Võ Hiệp / Giang Hồ: dùng `:::chat` cho mật tín bồ câu / truyền âm nội lực / thư tay, `:::system` cho bảng giám định võ công · thần binh · danh hiệu giang hồ, `:::news` cho cáo thị môn phái / bảng xếp hạng cao thủ / tin đồn giang hồ.'
+      : genre === 'urban' || genre === 'custom' || genre === 'fantasy'
+        ? '- Gợi ý khung bổ sung: dùng `:::chat` cho tin nhắn / truyền âm, `:::system` cho thông báo hệ thống / bảng giám định, `:::news` cho bản tin / diễn đàn / bảng xếp hạng, `:::dashboard` cho bảng số liệu / giao dịch.'
+        : '';
+
   return [
-    '[QUY TẮC HIỂN THỊ KHUNG GIAO DIỆN]',
-    '- Khi cần hiển thị khung chat Trợ lý Bánh Rán, thông báo hệ thống hoặc bảng thông số hậu đài của Preset, hãy bọc gọn nội dung trong khối `:::dashboard` ... `:::` (hoặc Blockquote `>`).',
-    '- Trong lời thoại của trợ lý/nhân vật, dùng trực tiếp tên **Bánh Rán:** hoặc **Thang Viên:**, tuyệt đối không xuất các ký tự biến thô như `{Cao|}` hay `{Thang|}`.',
-  ].join('\n');
+    '[QUY TẮC TỰ ĐỘNG ĐÓNG KHUNG UI — ÁP DỤNG CHO MỌI THẾ GIỚI]',
+    '- Trong mỗi lượt kể chuyện, bất cứ khi nào xuất hiện thông tin giao diện tương tác, thông báo hoặc dữ liệu ngoài lời kể thuần túy, BẮT BUỘC bọc gọn nội dung đó vào khối `:::[loại_khung]` ... `:::` để giao diện tự động vẽ thẻ UI Card nổi bật:',
+    '  + `:::system` — Dùng cho thông báo hệ thống game, bảng giám định vật phẩm/công pháp/kỹ năng, bảng nhiệm vụ, cảnh báo cảnh giới/trạng thái.',
+    '  + `:::chat` — Dùng cho tin nhắn điện thoại, WeChat, ngọc giản truyền âm, cửa sổ chat nhóm hoặc hội thoại với trợ lý ảo.',
+    '  + `:::news` — Dùng cho tin tức mạng xã hội, Hot Search, bảng xếp hạng, thông cáo tông môn/giang hồ hoặc bình luận độc giả.',
+    '  + `:::dashboard` — Dùng cho bảng thông số hậu đài, bảng giao dịch, đấu giá hoặc báo cáo tổng hợp.',
+    wuxiaOrGenericHint,
+    '- Chỉ bọc phần thông báo/tin nhắn/bảng tin vào khung `:::type ... :::`, tuyệt đối không bọc toàn bộ đoạn văn kể chuyện chính văn, bảng HUD tổng kết cuối lượt hay các thẻ `<mvu_state>` / `<lk_choices>` vào khung.',
+    '- Trong lời thoại của trợ lý/nhân vật (nếu dùng Trợ lý Bánh Rán / Thang Viên ở Preset), dùng trực tiếp tên **Bánh Rán:** hoặc **Thang Viên:**, tuyệt đối không xuất các ký tự biến thô như `{Cao|}` hay `{Thang|}`.',
+  ]
+    .filter(Boolean)
+    .join('\n');
 }
 
 /**
@@ -5013,7 +5273,7 @@ function buildContinueFragmentMessages(
       ? ['', buildFourBarLyricPacingBlock(detectSongLyricsCue(curTurn?.user || '', false))]
       : []),
     '',
-    buildFateUiDisplayFrameRuleBlock(),
+    buildFateUiDisplayFrameRuleBlock(state.world?.genre),
   ]
     .filter(Boolean)
     .join('\n');
@@ -5326,7 +5586,7 @@ function buildSeamlessAutoResumeMessages(options: {
       ? `${keepExpandedResumeDepth ? '4' : '3'}. Sau khi hoàn tất trọn vẹn chính văn (hoặc đóng phần thẻ đang dở), BẮT BUỘC ${missingTags.join(' rồi ')} và DỪNG NGAY lập tức.`
       : `${keepExpandedResumeDepth ? '4' : '3'}. Hoàn tất trọn vẹn phần kết của lượt truyện rồi DỪNG NGAY lập tức.`,
     '',
-    buildFateUiDisplayFrameRuleBlock(),
+    buildFateUiDisplayFrameRuleBlock(state.world?.genre),
   ];
 
   // If <UpdateVariable> or <mvu_state> is still missing, attach the MVU directive so the schema stays 100% accurate
@@ -5788,24 +6048,21 @@ export async function executeModelTurn(options: {
   }
 
   const prevTurnForRag = turnIndex > 0 ? state.turns[turnIndex - 1] : undefined;
+  const prevTurnTail300Words = prevTurnForRag?.assistant
+    ? extractLastApproxWords(stripStoryPlanningAndMeta(prevTurnForRag.assistant), 300)
+    : '';
   const ragQueryText = !isContinueMode
     ? [
         targetTurn.user || '',
         targetTurn.imageCaption || '',
-        prevTurnForRag?.user || '',
-        prevTurnForRag?.assistant
-          ? trimToCleanSentence(
-              stripStoryPlanningAndMeta(prevTurnForRag.assistant),
-              360,
-            )
-          : '',
+        prevTurnTail300Words,
       ]
         .filter(Boolean)
         .join('\n')
     : '';
-  const vectorRagHits =
+  const hybridRagHits =
     !isContinueMode && ragQueryText
-      ? await retrieveTopVectorMemoriesForTurn({
+      ? await retrieveHybridLongTermMemoriesForTurn({
           state,
           turnIndex,
           queryText: ragQueryText,
@@ -5819,7 +6076,7 @@ export async function executeModelTurn(options: {
         turnIndex,
         continueFromExisting!.existingText,
       )
-    : buildMessagesPayload(state, turnIndex, { vectorRagHits });
+    : buildMessagesPayload(state, turnIndex, { hybridRagHits });
   {
     const estInputTokens = estimateMessagesListTokens(rawMessages);
     const contextBudget = resolveEffectiveContextSize(state.config);
@@ -8761,10 +9018,25 @@ export function maybeScheduleAutoChronicleUpdate(
 
 const MEMORY_SESSION_KEY_PREFIX = 'ark_mem_session_v1::';
 const REMEMORY_UPDATE_INTERVAL = 5;
-const SLIDING_RAW_WINDOW_MAX = 10;
+const SLIDING_RAW_WINDOW_MAX = 5;
 const EMBED_REQUEST_TIMEOUT_MS = 3200;
+const EMBED_RATE_LIMIT_COOLDOWN_MS = 5 * 60_000;
 const unsupportedEmbeddingBaseUrls = new Set<string>();
+const embeddingRateLimitCooldownUntil = new Map<string, number>();
 const inFlightMemoryPipelineKeys = new Set<string>();
+const memorySessionEpochMap = new Map<string, number>();
+
+export function getMemorySessionEpoch(sessionKey: string): number {
+  const clean = String(sessionKey || '').trim();
+  if (!clean) return 0;
+  return memorySessionEpochMap.get(clean) || 0;
+}
+
+export function bumpMemorySessionEpoch(sessionKey?: string): void {
+  const clean = String(sessionKey || '').trim();
+  if (!clean) return;
+  memorySessionEpochMap.set(clean, (memorySessionEpochMap.get(clean) || 0) + 1);
+}
 
 export function getMemorySessionKey(state: ArkState): string {
   const slotId = (state.activeSlotId || '').trim();
@@ -8802,21 +9074,10 @@ function deriveGeminiEmbedCandidates(
     .replace(/\/+$/, '');
   if (!base) return [];
   const encodedModel = encodeURIComponent(embedModel);
-  const withoutVersion = base.replace(/\/v\d+(beta)?$/i, '');
   if (/\/v\d+(beta)?$/i.test(base)) {
-    return Array.from(
-      new Set([
-        `${base}/models/${encodedModel}:embedContent`,
-        `${withoutVersion}/v1beta/models/${encodedModel}:embedContent`,
-      ]),
-    );
+    return [`${base}/models/${encodedModel}:embedContent`];
   }
-  return Array.from(
-    new Set([
-      `${base}/v1beta/models/${encodedModel}:embedContent`,
-      `${base}/models/${encodedModel}:embedContent`,
-    ]),
-  );
+  return [`${base}/v1beta/models/${encodedModel}:embedContent`];
 }
 
 export async function fetchEmbeddingVector(
@@ -8824,82 +9085,164 @@ export async function fetchEmbeddingVector(
   text: string,
   signal?: AbortSignal,
 ): Promise<number[] | null> {
-  const cleanText = String(text || '').trim().slice(0, 1800);
-  if (!cleanText) return null;
-  const baseUrl = normalizeProxyBaseUrl(state.config?.proxyUrl || '');
-  if (!baseUrl) return null;
-  if (unsupportedEmbeddingBaseUrls.has(baseUrl)) return null;
+  try {
+    const cleanText = String(text || '').trim().slice(0, 1800);
+    if (!cleanText || signal?.aborted) return null;
+    const baseUrl = normalizeProxyBaseUrl(state.config?.proxyUrl || '');
+    if (!baseUrl) return null;
+    if (unsupportedEmbeddingBaseUrls.has(baseUrl)) return null;
+    const cooldownUntil = embeddingRateLimitCooldownUntil.get(baseUrl) || 0;
+    if (cooldownUntil > Date.now()) return null;
 
-  const isGemini = detectIsGeminiProtocol(state.config);
-  const apiKey = (state.config?.proxyKey || '').trim();
-  const useServerProxy = shouldUseServerProxy(state.config);
-  const embedModels = ['text-embedding-004', 'gemini-embedding-001'];
+    const isGemini = detectIsGeminiProtocol(state.config);
+    const apiKey = (state.config?.proxyKey || '').trim();
+    const useServerProxy = shouldUseServerProxy(state.config);
+    const embedModels = ['text-embedding-004', 'gemini-embedding-001'];
 
-  for (let mIdx = 0; mIdx < embedModels.length; mIdx += 1) {
-    const embedModel = embedModels[mIdx];
-    const candidates = deriveGeminiEmbedCandidates(baseUrl, embedModel);
-    if (!candidates.length) {
-      unsupportedEmbeddingBaseUrls.add(baseUrl);
-      return null;
-    }
+    for (let mIdx = 0; mIdx < embedModels.length; mIdx += 1) {
+      const embedModel = embedModels[mIdx];
+      const candidates = deriveGeminiEmbedCandidates(baseUrl, embedModel);
+      if (!candidates.length) {
+        unsupportedEmbeddingBaseUrls.add(baseUrl);
+        return null;
+      }
 
-    for (const url of candidates) {
-      if (signal?.aborted) return null;
-      const timed = createTimedAbortSignal(signal, EMBED_REQUEST_TIMEOUT_MS);
-      try {
-        const headers: Record<string, string> = {
-          'Content-Type': 'application/json',
-          Accept: 'application/json',
-        };
-        if (apiKey) {
-          headers['Authorization'] = `Bearer ${apiKey}`;
-          if (isGemini || /generativelanguage\.googleapis\.com/i.test(url)) {
-            headers['x-goog-api-key'] = apiKey;
+      let sawNotFound = false;
+      for (const url of candidates) {
+        if (signal?.aborted) return null;
+        const timed = createTimedAbortSignal(signal, EMBED_REQUEST_TIMEOUT_MS);
+        try {
+          const headers: Record<string, string> = {
+            'Content-Type': 'application/json',
+            Accept: 'application/json',
+          };
+          if (apiKey) {
+            headers['Authorization'] = `Bearer ${apiKey}`;
+            if (isGemini || /generativelanguage\.googleapis\.com/i.test(url)) {
+              headers['x-goog-api-key'] = apiKey;
+            }
           }
-        }
-        const res = await fetchProxyTarget({
-          url,
-          method: 'POST',
-          headers,
-          body: {
-            model: `models/${embedModel}`,
-            content: {
-              parts: [{ text: cleanText }],
+          const res = await fetchProxyTarget({
+            url,
+            method: 'POST',
+            headers,
+            body: {
+              model: `models/${embedModel}`,
+              content: {
+                parts: [{ text: cleanText }],
+              },
             },
-          },
-          signal: timed.signal,
-          useServerProxy,
-        });
-        if (!res.ok) {
-          await res.body?.cancel().catch(() => {});
-          if (res.status === 401 || res.status === 403 || res.status === 405 || res.status === 501) {
-            unsupportedEmbeddingBaseUrls.add(baseUrl);
-            return null;
+            signal: timed.signal,
+            useServerProxy,
+          });
+          if (!res.ok) {
+            await res.body?.cancel().catch(() => {});
+            if (res.status === 429) {
+              embeddingRateLimitCooldownUntil.set(
+                baseUrl,
+                Date.now() + EMBED_RATE_LIMIT_COOLDOWN_MS,
+              );
+              return null;
+            }
+            if (
+              res.status === 401 ||
+              res.status === 403 ||
+              res.status === 405 ||
+              res.status === 501
+            ) {
+              unsupportedEmbeddingBaseUrls.add(baseUrl);
+              return null;
+            }
+            if (res.status === 404) {
+              sawNotFound = true;
+            }
+            continue;
           }
-          continue;
+          const data = (await res.json().catch(() => null)) as {
+            embedding?: { values?: unknown };
+            embeddings?: Array<{ values?: unknown }>;
+          } | null;
+          const valuesRaw =
+            data?.embedding?.values || data?.embeddings?.[0]?.values;
+          if (Array.isArray(valuesRaw) && valuesRaw.length > 0) {
+            const vec = valuesRaw.filter(
+              (n): n is number => typeof n === 'number' && Number.isFinite(n),
+            );
+            if (vec.length > 0) return vec;
+          }
+        } catch {
+          // Silent fallback: never surface embedding network/CORS/abort errors to console
+        } finally {
+          timed.cleanup();
         }
-        const data = (await res.json().catch(() => null)) as {
-          embedding?: { values?: unknown };
-          embeddings?: Array<{ values?: unknown }>;
-        } | null;
-        const valuesRaw =
-          data?.embedding?.values || data?.embeddings?.[0]?.values;
-        if (Array.isArray(valuesRaw) && valuesRaw.length > 0) {
-          const vec = valuesRaw.filter(
-            (n): n is number => typeof n === 'number' && Number.isFinite(n),
-          );
-          if (vec.length > 0) return vec;
-        }
-      } catch {
-        // Silent fallback: never surface embedding network/CORS errors to UI
-      } finally {
-        timed.cleanup();
+      }
+      if (sawNotFound && mIdx > 0) {
+        unsupportedEmbeddingBaseUrls.add(baseUrl);
+        return null;
       }
     }
-  }
 
-  unsupportedEmbeddingBaseUrls.add(baseUrl);
-  return null;
+    unsupportedEmbeddingBaseUrls.add(baseUrl);
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+function extractLastApproxWords(text: string, maxWords = 300): string {
+  const clean = String(text || '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!clean) return '';
+  const words = clean.split(' ');
+  if (words.length <= maxWords) return clean;
+  return words.slice(-maxWords).join(' ');
+}
+
+export async function retrieveHybridLongTermMemoriesForTurn(options: {
+  state: ArkState;
+  turnIndex: number;
+  queryText: string;
+  signal?: AbortSignal;
+}): Promise<LongTermMemorySearchHit[]> {
+  const { state, turnIndex, queryText, signal } = options;
+  if (!state.memory?.enabled || !queryText.trim()) return [];
+  const maxPageOutsideWindow = Math.max(0, turnIndex - SLIDING_RAW_WINDOW_MAX);
+  if (maxPageOutsideWindow < 1) return [];
+
+  try {
+    const sessionKey = getMemorySessionKey(state);
+    const mergedMem = mergeMemoryWithExtrasCache(state.memory, sessionKey);
+    const idbShards = await getLongTermMemoriesBySession(sessionKey);
+    const allShards = mergeLongTermShardsWithFallback(
+      idbShards,
+      mergedMem.longTermShards || [],
+      sessionKey,
+    );
+
+    const eligibleOutsideWindow = allShards.filter(
+      (s) => s.pageNumber >= 1 && s.pageNumber <= maxPageOutsideWindow,
+    );
+    if (!eligibleOutsideWindow.length) return [];
+
+    const hasVectors = eligibleOutsideWindow.some(
+      (s) => Array.isArray(s.vector) && s.vector.length > 0,
+    );
+    const queryVector = hasVectors
+      ? await fetchEmbeddingVector(state, queryText, signal).catch(() => null)
+      : null;
+
+    return hybridRetrieveLongTermMemories({
+      shards: eligibleOutsideWindow,
+      queryText,
+      queryVector,
+      maxPageInclusive: maxPageOutsideWindow,
+      topK: 4,
+      maxChars: 2050,
+    });
+  } catch {
+    return [];
+  }
 }
 
 export async function retrieveTopVectorMemoriesForTurn(options: {
@@ -9080,7 +9423,7 @@ async function runBackgroundReMemoryCoreJournalUpdate(options: {
 
   const raw = await callAiJsonOrText(state, promptText, {
     systemPrompt,
-    maxTokens: 1100,
+    maxTokens: 4096,
     taskSlot: 'utility',
     logPrefix: '[ReMemory]',
     onLog,
@@ -9161,7 +9504,7 @@ async function runBackgroundAutoMemoryBooksExtraction(options: {
 
     const raw = await callAiJsonOrText(state, promptText, {
       systemPrompt,
-      maxTokens: 1100,
+      maxTokens: 4096,
       taskSlot: 'utility',
       logPrefix: '[Memory Books]',
       onLog,
@@ -9315,12 +9658,14 @@ export function maybeScheduleBackgroundMemoryPipeline(
   if (completedTurnCount < 2) return;
   const sessionKey = getMemorySessionKey(state);
   setLastActiveMemorySessionKey(sessionKey);
+  const launchEpoch = getMemorySessionEpoch(sessionKey);
   const flightKey = `${sessionKey}::${completedTurnCount}`;
   if (inFlightMemoryPipelineKeys.has(flightKey)) return;
   inFlightMemoryPipelineKeys.add(flightKey);
 
   void (async () => {
     try {
+      if (getMemorySessionEpoch(sessionKey) !== launchEpoch) return;
       await runBackgroundReMemoryCoreJournalUpdate({
         state,
         sessionKey,
@@ -9329,6 +9674,7 @@ export function maybeScheduleBackgroundMemoryPipeline(
         onLog,
       }).catch(() => null);
 
+      if (getMemorySessionEpoch(sessionKey) !== launchEpoch) return;
       const newBooks = await runBackgroundAutoMemoryBooksExtraction({
         state,
         sessionKey,
@@ -9336,6 +9682,7 @@ export function maybeScheduleBackgroundMemoryPipeline(
         onLog,
       }).catch(() => [] as AutoMemoryBookEntry[]);
 
+      if (getMemorySessionEpoch(sessionKey) !== launchEpoch) return;
       await runBackgroundVectorRagIndexing({
         state,
         sessionKey,
@@ -9346,6 +9693,1984 @@ export function maybeScheduleBackgroundMemoryPipeline(
       inFlightMemoryPipelineKeys.delete(flightKey);
     }
   })();
+}
+
+function extractSceneAuditPresentNames(rawAssistantText: string): string[] {
+  const match = String(rawAssistantText || '').match(
+    /<scene_audit\b[^>]*>([\s\S]*?)<\/scene_audit>/i,
+  );
+  if (!match) return [];
+  const lineMatch = match[1].match(/(?:^|\n)\s*[-*•]?\s*Có mặt\s*:\s*([^\n]+)/i);
+  if (!lineMatch) return [];
+  return lineMatch[1]
+    .replace(/[\[\]]/g, '')
+    .split(/[,;·|]+/)
+    .map((s) => s.replace(/\(.*?\)/g, '').trim())
+    .filter((s) => s.length >= 2 && s.length <= 48);
+}
+
+function splitProseBeforeParallelFooter(rawAssistantText: string): {
+  mainProse: string;
+  parallelFooter: string;
+} {
+  const stripped = stripStoryPlanningAndMeta(rawAssistantText || '');
+  const idx = stripped.search(/(?:^|\n)\s*\[Thế giới song song\]/i);
+  if (idx < 0) {
+    return { mainProse: stripped, parallelFooter: '' };
+  }
+  return {
+    mainProse: stripped.slice(0, idx).trim(),
+    parallelFooter: stripped.slice(idx).trim(),
+  };
+}
+
+function isGenericCutawayLabel(raw: string): boolean {
+  const k = normalizeMemoryTextKey(raw);
+  return (
+    !k ||
+    /^(?:npc|nhân vật|nhân vật phụ|người lạ|thượng đế|góc nhìn|tuyến riêng|cảnh cắt|riêng|khác|main|mc|nvc|nhân vật chính)$/i.test(
+      k,
+    )
+  );
+}
+
+function detectCutawayNpcSceneForMemory(options: {
+  userText: string;
+  assistantText: string;
+  mcName?: string;
+  knownNames?: string[];
+  presentNpcsHint?: string[];
+}): { isCutaway: boolean; focusNpcName: string } {
+  const cleanMc = String(options.mcName || '').trim();
+  const mcKey = cleanMc ? normalizeCharacterKey(cleanMc) : '';
+  const nonMcKnown = (options.knownNames || []).filter((n) => {
+    const k = normalizeCharacterKey(n);
+    return Boolean(k) && k !== mcKey;
+  });
+
+  const auditNames = extractSceneAuditPresentNames(options.assistantText || '');
+  const { mainProse, parallelFooter } = splitProseBeforeParallelFooter(
+    options.assistantText || '',
+  );
+  const cleanUser = stripStoryPlanningAndMeta(options.userText || '');
+
+  const promptIsCutaway = detectSceneCutOrSeparatePovPrompt(cleanUser, cleanMc);
+  const explicitProseMarkerMatch = mainProse.match(
+    /(?:^|\n)\s*(?:📍\s*)?(?:\[(?:Tuyến\s*NPC|Góc nhìn|Tuyến|POV|Cảnh cắt|Cắt cảnh|Bên phía)\s*:?\s*([^\]]+)\]|(?:Góc nhìn|Tuyến|POV)\s*(?:của|:)\s*([^\n.,;:!?]{2,42}))/i,
+  );
+  const hasParallelFooter = parallelFooter.length > 0;
+  const normMainProse = normalizeMemoryTextKey(mainProse);
+  const mcMentionedInMain = Boolean(mcKey && normMainProse.includes(mcKey));
+
+  const auditHasMc = auditNames.some((n) => {
+    const nk = normalizeCharacterKey(n);
+    return (mcKey && nk === mcKey) || /^(?:main|mc|nvc|nhân vật chính)$/i.test(nk);
+  });
+  const auditNonMc = auditNames.filter((n) => {
+    const nk = normalizeCharacterKey(n);
+    return nk && nk !== mcKey && !isGenericCutawayLabel(n);
+  });
+  const auditSaysNpcOnly =
+    auditNonMc.length > 0 && !auditHasMc && !mcMentionedInMain;
+
+  const isCutaway = Boolean(
+    promptIsCutaway ||
+      explicitProseMarkerMatch ||
+      auditSaysNpcOnly ||
+      (hasParallelFooter && !mcMentionedInMain && cleanMc),
+  );
+
+  if (!isCutaway) {
+    return { isCutaway: false, focusNpcName: '' };
+  }
+
+  // Resolve primary focus NPC for the cutaway scene
+  let focusNpcName = '';
+  const markerCandidate = String(
+    explicitProseMarkerMatch?.[1] || explicitProseMarkerMatch?.[2] || '',
+  )
+    .replace(/^(?:của|riêng|npc)\s+/i, '')
+    .trim();
+  if (
+    markerCandidate &&
+    !isGenericCutawayLabel(markerCandidate) &&
+    normalizeCharacterKey(markerCandidate) !== mcKey
+  ) {
+    focusNpcName = markerCandidate.slice(0, 56);
+  }
+
+  if (!focusNpcName) {
+    const userCutMatch = cleanUser.match(
+      /(?:cắt\s*(?:cảnh|sang)|chuyển\s*(?:cảnh|góc\s*nhìn|pov|tuyến)|theo\s*(?:chân|dõi|góc\s*nhìn)|bên\s*phía|phía\s*bên|tuyến\s*riêng)\s*(?:của|sang|phía|bên|về)?\s*([\p{Lu}][\p{L}0-9'_-]+(?:\s+[\p{Lu}][\p{L}0-9'_-]+){0,3})/u,
+    );
+    const cand = String(userCutMatch?.[1] || '').trim();
+    if (
+      cand &&
+      !isGenericCutawayLabel(cand) &&
+      normalizeCharacterKey(cand) !== mcKey
+    ) {
+      focusNpcName = cand.slice(0, 56);
+    }
+  }
+
+  if (!focusNpcName) {
+    const userMentioned = detectMentionedEntities(cleanUser, nonMcKnown, 2);
+    if (userMentioned.length > 0) {
+      focusNpcName = userMentioned[0];
+    }
+  }
+
+  if (!focusNpcName && auditNonMc.length > 0) {
+    focusNpcName = auditNonMc[0];
+  }
+
+  if (!focusNpcName && options.presentNpcsHint?.length) {
+    const hintNpc = options.presentNpcsHint.find(
+      (n) => normalizeCharacterKey(n) !== mcKey && !isGenericCutawayLabel(n),
+    );
+    if (hintNpc) focusNpcName = hintNpc;
+  }
+
+  if (!focusNpcName) {
+    const proseMentioned = detectMentionedEntities(mainProse, nonMcKnown, 3);
+    if (proseMentioned.length > 0) {
+      focusNpcName = proseMentioned[0];
+    }
+  }
+
+  return {
+    isCutaway: true,
+    focusNpcName: focusNpcName.trim(),
+  };
+}
+
+/**
+ * Tier 1: Async Working Scratchpad (~150 words) updated cleanly after each turn,
+ * pinned right before the newest player turn and snapshotted per page for lossless rollback.
+ */
+export async function runWorkingScratchpadUpdate(options: {
+  state: ArkState;
+  completedTurnCount: number;
+  latestUserText: string;
+  latestAssistantText: string;
+  onLog?: (line: string) => void;
+  shouldAbort?: () => boolean;
+}): Promise<{
+  workingScratchpad: WorkingScratchpadState;
+  workingScratchpadByPage: Record<number, WorkingScratchpadState>;
+} | null> {
+  const {
+    state,
+    completedTurnCount,
+    latestUserText,
+    latestAssistantText,
+    onLog,
+    shouldAbort,
+  } = options;
+  if (!state.memory?.enabled || completedTurnCount <= 0) return null;
+
+  const sessionKey = getMemorySessionKey(state);
+  const launchEpoch = getMemorySessionEpoch(sessionKey);
+  const isStale = () =>
+    getMemorySessionEpoch(sessionKey) !== launchEpoch || Boolean(shouldAbort?.());
+  if (isStale()) return null;
+
+  setLastActiveMemorySessionKey(sessionKey);
+  const mergedMem = mergeMemoryWithExtrasCache(state.memory, sessionKey);
+  const prevPad =
+    mergedMem.workingScratchpadByPage?.[completedTurnCount - 1] ||
+    mergedMem.workingScratchpad;
+  const activeComp = getStoryBoundCompanionFromState(state);
+  const mcName = (activeComp?.mc?.name || state.player?.name || '').trim();
+  const mcKey = mcName ? normalizeCharacterKey(mcName) : '';
+  const turnMvuSnap = resolveMvuSnapshotForPage({
+    turns: state.turns || [],
+    pageIndex: Math.max(0, completedTurnCount - 1),
+  }).snapshot;
+  const defaultMcLocation =
+    extractLocationFromMvuState(turnMvuSnap, latestAssistantText) ||
+    sanitizeMemoryLocation(mergedMem.characterStates?.find((s) => s.isMc)?.location, 90) ||
+    sanitizeMemoryLocation(state.world?.name, 90) ||
+    '';
+  const knownNames = collectKnownMemoryNames(state);
+  const cleanUser = stripStoryPlanningAndMeta(latestUserText || '');
+  const cleanAssistant = stripStoryPlanningAndMeta(latestAssistantText || '');
+  const sceneFocus = resolveActiveSceneCharacters({
+    currentUserText: cleanUser,
+    currentAiText: cleanAssistant,
+    recentTurns: (state.turns || []).slice(
+      Math.max(0, completedTurnCount - 2),
+      completedTurnCount - 1,
+    ),
+    mcName,
+    mcPronoun: activeComp?.mc?.pronoun || state.player?.pronoun || '',
+    mcAbsentAtStart: Boolean(state.player?.absentAtStart),
+    npcs: activeComp?.npcs || [],
+    portraits: state.portraitBank?.portraits || [],
+    characterStates: mergedMem.characterStates || [],
+    isolateUnconfirmedPortraits: true,
+  });
+  const cutawayInfo = detectCutawayNpcSceneForMemory({
+    userText: latestUserText || '',
+    assistantText: latestAssistantText || '',
+    mcName,
+    knownNames,
+    presentNpcsHint: sceneFocus.presentNames,
+  });
+  const { parallelFooter } = splitProseBeforeParallelFooter(
+    latestAssistantText || '',
+  );
+  const parallelMentionsMc = Boolean(
+    parallelFooter &&
+      ((mcKey && normalizeMemoryTextKey(parallelFooter).includes(mcKey)) ||
+        /\b(?:main|mc|nvc|nhân vật chính)\b/i.test(parallelFooter)),
+  );
+
+  let nextPad: WorkingScratchpadState | null = null;
+  if ((state.config?.proxyUrl || '').trim() && (cleanUser || cleanAssistant)) {
+    const prevBlock = hasWorkingScratchpadContent(prevPad)
+      ? JSON.stringify({
+          mc_location_status:
+            prevPad?.mcLocationAndStatus || defaultMcLocation || '',
+          immediate_goal: prevPad?.immediateGoal || '',
+          present_npcs: prevPad?.presentNpcs || [],
+          active_items: prevPad?.activeItems || [],
+          active_promises: prevPad?.activePromises || [],
+        })
+      : JSON.stringify({
+          mc_location_status: defaultMcLocation || '',
+          immediate_goal: '',
+          present_npcs: [],
+          active_items: [],
+          active_promises: [],
+        });
+
+    const promptText = [
+      `Cập nhật Bảng Nháp Hiện Trường (Working Scratchpad — tối đa ~140-160 từ tổng cộng) ngay sau Trang ${completedTurnCount}.`,
+      'Chỉ ghi 5 mục cực kỳ súc tích, đúng sự thật mới nhất:',
+      `0) mc_location_status: [Vị trí & trạng thái nhân vật chính] — 1 câu ngắn ghi rõ địa điểm hiện tại VÀ hành động/trạng thái đang dở của nhân vật chính (${mcName || 'Main'}).`,
+      cutawayInfo.isCutaway
+        ? `   ⚠️ QUAN TRỌNG (ĐANG CẮT CẢNH SANG TUYẾN NPC${cutawayInfo.focusNpcName ? `: ${cutawayInfo.focusNpcName}` : ''}): Nhân vật chính (${mcName || 'Main'}) KHÔNG trực tiếp ở cảnh này — BẮT BUỘC GIỮ NGUYÊN vị trí & hành động đang dở của ${mcName || 'Main'} từ "mc_location_status" trong [NHÁP TRƯỚC ĐÓ] (chỉ cập nhật thêm nếu khối [Thế giới song song] có nhắc tiến độ mới của ${mcName || 'Main'}; TUYỆT ĐỐI KHÔNG lấy địa điểm của NPC cắt cảnh gắn cho ${mcName || 'Main'}).`
+        : '',
+      'a) immediate_goal: 1 câu ngắn nêu mục tiêu ngay trước mắt trong cảnh hiện tại.',
+      'b) present_npcs: danh sách tối đa 8 NPC đang có mặt trực tiếp tại hiện trường (KHÔNG liệt kê người ở cảnh khác).',
+      'c) active_items: tối đa 6 vật phẩm / vũ khí vừa rút ra, nhận, cất hoặc thay đổi trạng thái.',
+      'd) active_promises: tối đa 5 lời hứa / kèo vừa chốt hoặc còn hiệu lực ngay lúc này.',
+      '',
+      `[NHÁP TRƯỚC ĐÓ]:\n${prevBlock}`,
+      '',
+      `[TRANG ${completedTurnCount}]:\n${cleanUser ? `Hành động: ${trimToCleanSentence(cleanUser, 300)}\n` : ''}Diễn biến: ${trimToCleanSentence(cleanAssistant, 950)}`,
+      '',
+      'CHỈ trả về đúng 1 JSON hợp lệ: {"mc_location_status":"...","immediate_goal":"...","present_npcs":["..."],"active_items":["..."],"active_promises":["..."]}',
+    ]
+      .filter(Boolean)
+      .join('\n');
+
+    const raw = await callAiJsonOrText(state, promptText, {
+      systemPrompt:
+        'Bạn là bộ nhớ Working Scratchpad siêu gọn. CHỈ xuất JSON hợp lệ, không markdown.',
+      maxTokens: 4096,
+      taskSlot: 'utility',
+      logPrefix: '[Scratchpad]',
+      onLog,
+    }).catch(() => null);
+    if (isStale()) return null;
+    const parsed = raw ? parseAiJsonObject(raw) : null;
+    if (parsed) {
+      let mcLocationAndStatus = String(
+        parsed.mc_location_status ?? parsed.mcLocationAndStatus ?? '',
+      ).trim();
+      if (cutawayInfo.isCutaway && prevPad?.mcLocationAndStatus) {
+        if (!parallelMentionsMc || !mcLocationAndStatus) {
+          mcLocationAndStatus = prevPad.mcLocationAndStatus;
+        }
+      } else if (!mcLocationAndStatus) {
+        mcLocationAndStatus = prevPad?.mcLocationAndStatus || defaultMcLocation;
+      }
+
+      nextPad = sanitizeWorkingScratchpad({
+        mcLocationAndStatus,
+        immediateGoal: String(
+          parsed.immediate_goal ?? parsed.immediateGoal ?? '',
+        ),
+        presentNpcs: Array.isArray(parsed.present_npcs ?? parsed.presentNpcs)
+          ? ((parsed.present_npcs ?? parsed.presentNpcs) as unknown[]).map((v) =>
+              String(v || ''),
+            )
+          : [],
+        activeItems: Array.isArray(parsed.active_items ?? parsed.activeItems)
+          ? ((parsed.active_items ?? parsed.activeItems) as unknown[]).map((v) =>
+              String(v || ''),
+            )
+          : [],
+        activePromises: Array.isArray(
+          parsed.active_promises ?? parsed.activePromises,
+        )
+          ? ((parsed.active_promises ?? parsed.activePromises) as unknown[]).map(
+              (v) => String(v || ''),
+            )
+          : [],
+        lastTurnNumber: completedTurnCount,
+        updatedAt: Date.now(),
+      });
+    }
+  }
+
+  if (isStale()) return null;
+
+  if (!nextPad || !hasWorkingScratchpadContent(nextPad)) {
+    nextPad = extractLocalWorkingScratchpad({
+      userText: cleanUser,
+      assistantText: cleanAssistant,
+      turnNumber: completedTurnCount,
+      prevPad,
+      presentNpcsHint: sceneFocus.presentNames,
+      knownNames,
+      mcName,
+      isCutawayNpcScene: cutawayInfo.isCutaway,
+      defaultMcLocation,
+    });
+  } else if (!nextPad.mcLocationAndStatus && prevPad?.mcLocationAndStatus) {
+    nextPad = sanitizeWorkingScratchpad({
+      ...nextPad,
+      mcLocationAndStatus: prevPad.mcLocationAndStatus,
+    });
+  }
+
+  const nextByPage = sanitizeWorkingScratchpadByPage({
+    ...(mergedMem.workingScratchpadByPage || {}),
+    [completedTurnCount]: nextPad,
+  });
+
+  if (isStale()) return null;
+  writeMemoryExtrasCache(sessionKey, {
+    workingScratchpad: nextPad,
+    workingScratchpadByPage: nextByPage,
+  });
+  if (state.memory) {
+    state.memory.workingScratchpad = nextPad;
+    state.memory.workingScratchpadByPage = nextByPage;
+  }
+  onLog?.(
+    `[Scratchpad] Đã cập nhật nháp Trang ${completedTurnCount}${cutawayInfo.isCutaway ? ' (giữ nguyên vị trí MC)' : ''} (${nextPad.presentNpcs.length} NPC · ${nextPad.activeItems.length} vật phẩm · ${nextPad.activePromises.length} giao kèo).`,
+  );
+  return {
+    workingScratchpad: nextPad,
+    workingScratchpadByPage: nextByPage,
+  };
+}
+
+/**
+ * Tier 2: Hierarchical Rolling Journal (5-page micro summaries outside the 5-turn sliding window,
+ * automatically compacted into a 150-200 word Chapter Summary every 25 pages = 5 micro batches).
+ */
+export async function runHierarchicalJournalStep(options: {
+  state: ArkState;
+  completedTurnCount: number;
+  onLog?: (line: string) => void;
+  shouldAbort?: () => boolean;
+}): Promise<{
+  microSummaries: MicroJournalEntry[];
+  macroSummaries: MacroJournalEntry[];
+  journalLastSummarizedPage: number;
+  addedMicro?: MicroJournalEntry;
+  addedMacro?: MacroJournalEntry;
+} | null> {
+  const { state, completedTurnCount, onLog, shouldAbort } = options;
+  if (!state.memory?.enabled) return null;
+
+  const outsideWindowUpTo = Math.max(
+    0,
+    completedTurnCount - SLIDING_RAW_WINDOW_MAX,
+  );
+  const sessionKey = getMemorySessionKey(state);
+  const launchEpoch = getMemorySessionEpoch(sessionKey);
+  const isStale = () =>
+    getMemorySessionEpoch(sessionKey) !== launchEpoch || Boolean(shouldAbort?.());
+  if (isStale()) return null;
+
+  setLastActiveMemorySessionKey(sessionKey);
+  const mergedMem = mergeMemoryWithExtrasCache(state.memory, sessionKey);
+  const norm = normalizeHierarchicalJournalState(mergedMem);
+
+  if (outsideWindowUpTo - norm.journalLastSummarizedPage < MICRO_JOURNAL_BATCH_PAGES) {
+    return null;
+  }
+
+  const fromPage = norm.journalLastSummarizedPage + 1;
+  const toPage = norm.journalLastSummarizedPage + MICRO_JOURNAL_BATCH_PAGES;
+  if (toPage > outsideWindowUpTo || toPage > (state.turns?.length || 0)) {
+    return null;
+  }
+
+  const knownNames = collectKnownMemoryNames(state);
+  const batchLines: string[] = [];
+  for (let p = fromPage; p <= toPage; p += 1) {
+    const t = state.turns[p - 1];
+    if (!t) continue;
+    const u = trimToCleanSentence(stripStoryPlanningAndMeta(t.user || ''), 320);
+    const a = trimToCleanSentence(
+      stripStoryPlanningAndMeta(t.assistant || ''),
+      1800,
+    );
+    if (!u && !a) continue;
+    batchLines.push(
+      `[Trang ${p}]${u ? `\nHành động: ${u}` : ''}${a ? `\nDiễn biến: ${a}` : ''}`,
+    );
+  }
+
+  let newMicro: MicroJournalEntry | null = null;
+  if (batchLines.length > 0 && (state.config?.proxyUrl || '').trim()) {
+    const promptText = [
+      `Hãy tóm tắt đầy đủ, chi tiết 5 trang truyện vừa rời cửa sổ gần nhất (Trang ${fromPage}–${toPage}) thành 4–6 gạch đầu dòng (mỗi gạch đầu dòng dài 2–3 câu hoàn chỉnh, kết thúc bằng dấu chấm câu; KHÔNG cắt cụt ngang câu) theo các trục:`,
+      '1. Sự kiện cốt lõi và diễn biến bước ngoặt đã xảy ra (ghi rõ tên nhân vật, địa điểm).',
+      '2. Biến động quan hệ NPC (thân thiết / mâu thuẫn / đổi phe / tuyến cắt cảnh riêng quan trọng).',
+      '3. Chiến lợi phẩm, vật phẩm, công pháp/cảnh giới, tài nguyên hoặc tổn thất đáng chú ý.',
+      '4. Manh mối, bí mật hoặc đầu mối mới xuất hiện.',
+      '',
+      batchLines.join('\n\n'),
+      '',
+      'CHỈ trả về JSON hợp lệ: {"bullets": ["...", "...", "...", "..."]}',
+    ].join('\n');
+
+    const raw = await callAiJsonOrText(state, promptText, {
+      systemPrompt:
+        'Bạn biên tập Nhật ký 5 trang chi tiết và mạch lạc cho truyện dài kỳ. CHỈ xuất JSON hợp lệ, không markdown.',
+      maxTokens: 4096,
+      taskSlot: 'utility',
+      logPrefix: '[Journal 5P]',
+      onLog,
+    }).catch(() => null);
+    if (isStale()) return null;
+    const parsed = raw ? parseAiJsonObject(raw) : null;
+    if (parsed && Array.isArray(parsed.bullets)) {
+      const cleanedBullets = parsed.bullets
+        .map((b) => String(b || '').trim())
+        .filter((b) => b.length >= 6)
+        .slice(0, 6);
+      if (cleanedBullets.length > 0) {
+        newMicro = {
+          id: `micro_${fromPage}_${toPage}_${Date.now()}`,
+          fromPage,
+          toPage,
+          bullets: cleanedBullets,
+          createdAt: Date.now(),
+        };
+      }
+    }
+  }
+
+  if (isStale()) return null;
+  if (!newMicro) {
+    newMicro = buildLocalMicroJournalEntry({
+      fromPage,
+      toPage,
+      turns: state.turns || [],
+      knownNames,
+    });
+  }
+
+  let nextMicros = sanitizeMicroJournalList([...norm.microSummaries, newMicro]);
+  let nextMacros = [...norm.macroSummaries];
+  const nextLastSummarized = Math.max(norm.journalLastSummarizedPage, toPage);
+  let addedMacro: MacroJournalEntry | undefined;
+
+  // Level 2 Auto-Chapter Merge: every 5 micro summaries (= 25 pages) merge into 1 Chapter (150-200 words)
+  if (nextMicros.length >= MACRO_JOURNAL_MERGE_BATCH) {
+    const batch5 = nextMicros.slice(0, MACRO_JOURNAL_MERGE_BATCH);
+    const chFrom = batch5[0].fromPage;
+    const chTo = batch5[batch5.length - 1].toPage;
+    const chapterIndex = nextMacros.length + 1;
+    let synthesizedMacro: MacroJournalEntry | null = null;
+
+    if ((state.config?.proxyUrl || '').trim()) {
+      const microBlockText = batch5
+        .map(
+          (m) =>
+            `[Trang ${m.fromPage}–${m.toPage}]\n${m.bullets.map((b) => `- ${b}`).join('\n')}`,
+        )
+        .join('\n\n');
+      const chapterPrompt = [
+        `Hãy tổng hợp 5 chặng nhật ký sau (25 trang: Trang ${chFrom}–${chTo}) thành 1 Tóm Tắt Chương (Chương ${chapterIndex}) thật mạch lạc, giàu chi tiết với độ dài khoảng 350–500 chữ, chia thành 2–3 đoạn văn rõ ràng (ngăn cách bởi xuống dòng \\n\\n).`,
+        'Giữ lại trọn vẹn những bước ngoặt cốt truyện, biến động nhân vật, vật phẩm/cảnh giới chủ chốt, các tuyến cắt cảnh NPC quan trọng và nút thắt chưa giải quyết.',
+        '',
+        microBlockText,
+        '',
+        `CHỈ trả về JSON hợp lệ: {"title": "Tên chương ngắn gọn", "summary": "Nội dung tóm tắt 350-500 chữ chia thành các đoạn văn mạch lạc"}`,
+      ].join('\n');
+
+      const rawChap = await callAiJsonOrText(state, chapterPrompt, {
+        systemPrompt:
+          'Bạn biên tập Tóm Tắt Chương (25 trang -> 1 chương đầy đủ chi tiết, mạch lạc). CHỈ xuất JSON hợp lệ.',
+        maxTokens: 4096,
+        taskSlot: 'utility',
+        logPrefix: '[Chapter 25P]',
+        onLog,
+      }).catch(() => null);
+      if (isStale()) return null;
+      const parsedChap = rawChap ? parseAiJsonObject(rawChap) : null;
+      if (parsedChap && typeof parsedChap.summary === 'string' && parsedChap.summary.trim().length >= 20) {
+        synthesizedMacro = {
+          id: `macro_${chapterIndex}_${chFrom}_${chTo}_${Date.now()}`,
+          chapterIndex,
+          fromPage: chFrom,
+          toPage: chTo,
+          title:
+            String(parsedChap.title || '').trim() ||
+            `Chương ${chapterIndex} (Tr. ${chFrom}–${chTo})`,
+          summary: parsedChap.summary.trim(),
+          sourceMicros: batch5,
+          createdAt: Date.now(),
+        };
+      }
+    }
+
+    if (isStale()) return null;
+    if (!synthesizedMacro) {
+      synthesizedMacro = buildLocalMacroChapterSummary({
+        chapterIndex,
+        sourceMicros: batch5,
+      });
+    }
+
+    addedMacro = synthesizedMacro;
+    nextMacros = sanitizeMacroJournalList([...nextMacros, synthesizedMacro]);
+    nextMicros = nextMicros.slice(MACRO_JOURNAL_MERGE_BATCH);
+    onLog?.(
+      `[Chapter 25P] Đã gộp 5 chặng (Tr. ${chFrom}–${chTo}) thành ${synthesizedMacro.title}.`,
+    );
+  } else {
+    onLog?.(
+      `[Journal 5P] Đã nén nhật ký chặng Trang ${fromPage}–${toPage} (${nextMicros.length}/5 chặng trước khi gộp Chương).`,
+    );
+  }
+
+  if (isStale()) return null;
+  writeMemoryExtrasCache(
+    sessionKey,
+    {
+      microSummaries: nextMicros,
+      macroSummaries: nextMacros,
+      journalLastSummarizedPage: nextLastSummarized,
+    },
+    { replaceJournal: true },
+  );
+  if (state.memory) {
+    state.memory.microSummaries = nextMicros;
+    state.memory.macroSummaries = nextMacros;
+    state.memory.journalLastSummarizedPage = nextLastSummarized;
+  }
+
+  return {
+    microSummaries: nextMicros,
+    macroSummaries: nextMacros,
+    journalLastSummarizedPage: nextLastSummarized,
+    addedMicro: newMicro,
+    addedMacro,
+  };
+}
+
+/**
+ * Tier 3: Async non-blocking Long-Term Memory Shard extractor (1-2 shards per completed page
+ * stored in IndexedDB `longTermMemories` with optional Embedding Vector) + Dynamic NPC Dossier updater.
+ */
+export async function runLongTermMemoryAndNpcDossierStep(options: {
+  state: ArkState;
+  completedTurnCount: number;
+  latestUserText: string;
+  latestAssistantText: string;
+  onLog?: (line: string) => void;
+  shouldAbort?: () => boolean;
+}): Promise<{
+  longTermShards: LongTermMemoryShard[];
+  npcDossiers: DynamicNpcDossier[];
+  addedShards: LongTermMemoryShard[];
+} | null> {
+  const {
+    state,
+    completedTurnCount,
+    latestUserText,
+    latestAssistantText,
+    onLog,
+    shouldAbort,
+  } = options;
+  if (!state.memory?.enabled || completedTurnCount < 1) return null;
+
+  const sessionKey = getMemorySessionKey(state);
+  const launchEpoch = getMemorySessionEpoch(sessionKey);
+  const isStale = () =>
+    getMemorySessionEpoch(sessionKey) !== launchEpoch || Boolean(shouldAbort?.());
+  if (isStale()) return null;
+
+  setLastActiveMemorySessionKey(sessionKey);
+  const mergedMem = mergeMemoryWithExtrasCache(state.memory, sessionKey);
+  const pageNumber = Math.max(1, Math.floor(completedTurnCount));
+  const cleanUser = trimToCleanSentence(
+    stripStoryPlanningAndMeta(latestUserText || ''),
+    320,
+  );
+  const fullCleanAssistant = stripStoryPlanningAndMeta(latestAssistantText || '');
+  const pageTarget = resolveTargetShardRangeForPage(fullCleanAssistant || cleanUser);
+  const cleanAssistant = trimToCleanSentence(fullCleanAssistant, 8000);
+  if (!cleanUser && !cleanAssistant) return null;
+
+  const knownNames = collectKnownMemoryNames(state);
+  const activeComp = getStoryBoundCompanionFromState(state);
+  const mcName = (state.player?.name || activeComp?.mc?.name || '').trim();
+  const mcKey = mcName ? normalizeCharacterKey(mcName) : '';
+  const turnMvuSnap = resolveMvuSnapshotForPage({
+    turns: state.turns || [],
+    pageIndex: Math.max(0, pageNumber - 1),
+  }).snapshot;
+  const defaultLoc =
+    extractLocationFromMvuState(turnMvuSnap, latestAssistantText) ||
+    sanitizeMemoryLocation(mergedMem.characterStates?.find((s) => s.isMc)?.location, 88) ||
+    sanitizeMemoryLocation(state.world?.name, 88) ||
+    '';
+  const cutawayDetected = detectCutawayNpcSceneForMemory({
+    userText: latestUserText || '',
+    assistantText: latestAssistantText || '',
+    mcName,
+    knownNames,
+  });
+
+  let extractedShards: LongTermMemoryShard[] = [];
+  let dossierUpdates: Array<{
+    name: string;
+    latestImpression?: string;
+    activeGoalOrSecret?: string;
+    resources?: string;
+    location?: string;
+  }> = [];
+  let aiCutawayFlag = false;
+  let aiFocusNpc = '';
+
+  const shardCountInstruction =
+    pageTarget.minShards >= 3
+      ? `Trang này dài (~${pageTarget.wordCount} chữ, >= 1.500 chữ hoặc nhiều phân cảnh): BẮT BUỘC tách thành 3–4 mảnh ký ức riêng biệt (mỗi phân cảnh, cuộc gặp gỡ, giao dịch hoặc tuyến cắt cảnh thành 1 mảnh độc lập).`
+      : `Trang này dài (~${pageTarget.wordCount} chữ, dưới 1.500 chữ): BẮT BUỘC tạo đủ 2 mảnh ký ức riêng biệt cho trang này.`;
+
+  if ((state.config?.proxyUrl || '').trim()) {
+    const existingDossierSummary = (mergedMem.npcDossiers || [])
+      .slice(0, 8)
+      .map(
+        (d) =>
+          `- ${d.name} [Tr. ${d.lastSeenPage}]: vị trí="${d.location || 'Chưa rõ'}" | ấn tượng="${d.latestImpression}" | mục tiêu/bí mật="${d.activeGoalOrSecret}" | tài sản="${d.resources || 'Chưa rõ'}"`,
+      )
+      .join('\n');
+    const promptText = [
+      `Hãy phân tích Trang ${pageNumber} vừa hoàn tất để thực hiện 3 việc gọn nhẹ:`,
+      '1) Nhận diện xem đây có phải cảnh cắt sang góc nhìn riêng của một NPC khác (Thế giới song song / góc nhìn Thượng Đế, KHÔNG có nhân vật chính trực tiếp ở hiện trường) hay không -> đặt "isCutaway": true/false và "focusNpc": "<Tên NPC trung tâm cảnh cắt>".',
+      `2) Trích xuất Ký ức Dài hạn tỷ lệ theo độ dài trang — ${shardCountInstruction} MỖI MẢNH BẮT BUỘC viết 3–5 câu hoàn chỉnh (~70–120 chữ) kết thúc bằng dấu chấm, ghi rõ tên nhân vật, hành động cụ thể, vật phẩm/tài nguyên giao dịch, manh mối/tình báo thu được và kết quả (TUYỆT ĐỐI CẤM tóm tắt 1 câu cộc lốc kiểu "nhân vật kết thúc đợt bế quan...", KHÔNG cắt ngang câu và KHÔNG mở đầu bằng "Hành động:"). Nếu isCutaway=true, BẮT BUỘC mở đầu "content" bằng tiền tố "[Tuyến NPC: <Tên NPC>] ". Trường "keywords": CHỈ liệt kê cụm danh từ riêng viết hoa (tên nhân vật, địa danh, môn phái, vật phẩm, công pháp/cảnh giới — tối đa 5 từ khóa, TUYỆT ĐỐI KHÔNG tách thành từng âm tiết đơn lẻ).`,
+      `3) Cập nhật Hồ sơ NPC Động cho tối đa 3 NPC thực sự xuất hiện/tương tác trong trang này: "location" (Vị trí địa lý hiện tại: ghi rõ Vùng/Châu lục + Địa điểm cụ thể — CHỈ đổi sang vùng đất mới khi trong trang có hành trình di chuyển hợp lý tương xứng thời gian đã trôi qua, nếu chưa di chuyển giữ nguyên vị trí cũ), "latestImpression" (ấn tượng mới nhất với ${mcName || 'MC'}), "activeGoalOrSecret" (mục tiêu/bí mật đang theo đuổi), và "resources" (Tài sản & Vật tư hiện có — cập nhật thu nhập, chi tiêu, mua bán, phần thưởng, tổn thất tài nguyên thực tế). Nếu là cảnh cắt tuyến riêng của NPC (không có ${mcName || 'MC'}), BẮT BUỘC cập nhật thẳng diễn biến, vị trí địa lý hiện tại & biến động tài sản/vật tư vừa xảy ra của <Tên NPC> đó vào "npcUpdates". Không bịa NPC ngoài cảnh.`,
+      cutawayDetected.isCutaway
+        ? `\n[Gợi ý hệ thống]: Trang này có dấu hiệu là cảnh cắt sang tuyến riêng${cutawayDetected.focusNpcName ? ` của ${cutawayDetected.focusNpcName}` : ''}.`
+        : '',
+      existingDossierSummary
+        ? `\nHồ sơ NPC gần nhất (để tham chiếu nối tiếp — KHÓA CỨNG vị trí địa lý nếu chưa có di chuyển):\n${existingDossierSummary}`
+        : '',
+      knownNames.length
+        ? `\nNhân vật đã biết: ${knownNames.slice(0, 14).join(', ')}`
+        : '',
+      '',
+      `[Trang ${pageNumber}]`,
+      cleanUser ? `Hành động người chơi: ${cleanUser}` : '',
+      `Diễn biến: ${cleanAssistant}`,
+      '',
+      'CHỈ trả về JSON hợp lệ theo mẫu sau (không markdown):',
+      '{"isCutaway":false,"focusNpc":"","shards": [{"content": "3-5 câu hoàn chỉnh (~70-120 chữ), nêu rõ tên nhân vật, hành động, giao dịch/vật phẩm, manh mối và kết quả", "location": "Địa điểm", "npcs": ["Tên NPC"], "keywords": ["Tên riêng", "Vật phẩm/Cảnh giới"], "importance": 4}], "npcUpdates": [{"name": "Tên NPC", "location": "Vùng/Châu lục - Địa điểm cụ thể", "latestImpression": "1 câu súc tích", "activeGoalOrSecret": "1 câu súc tích", "resources": "Ngân lượng/Linh thạch/Vật tư hiện có và biến động mới"}]}',
+    ]
+      .filter(Boolean)
+      .join('\n');
+
+    const raw = await callAiJsonOrText(state, promptText, {
+      systemPrompt:
+        'Bạn trích xuất ký ức dài hạn đầy đủ chi tiết & hồ sơ NPC cho game nhập vai. CHỈ trả về JSON hợp lệ.',
+      maxTokens: 4096,
+      taskSlot: 'utility',
+      logPrefix: '[LongTerm RAG]',
+      onLog,
+    }).catch(() => null);
+    if (isStale()) return null;
+
+    const parsed = raw ? parseAiJsonObject(raw) : null;
+    if (parsed) {
+      aiCutawayFlag = Boolean(parsed.isCutaway);
+      const rawFocus =
+        typeof parsed.focusNpc === 'string' ? parsed.focusNpc.trim() : '';
+      if (
+        rawFocus &&
+        !isGenericCutawayLabel(rawFocus) &&
+        normalizeCharacterKey(rawFocus) !== mcKey
+      ) {
+        aiFocusNpc = rawFocus;
+      }
+
+      if (Array.isArray(parsed.npcUpdates)) {
+        dossierUpdates = (parsed.npcUpdates as Array<Record<string, unknown>>)
+          .filter(
+            (u) =>
+              u &&
+              typeof u.name === 'string' &&
+              u.name.trim().length >= 2 &&
+              normalizeCharacterKey(u.name) !== mcKey,
+          )
+          .slice(0, 4)
+          .map((u) => ({
+            name: String(u.name || '').trim(),
+            latestImpression:
+              typeof u.latestImpression === 'string'
+                ? u.latestImpression.trim()
+                : undefined,
+            activeGoalOrSecret:
+              typeof u.activeGoalOrSecret === 'string'
+                ? u.activeGoalOrSecret.trim()
+                : undefined,
+            resources:
+              typeof u.resources === 'string' ? u.resources.trim() : undefined,
+            location:
+              typeof u.location === 'string'
+                ? sanitizeMemoryLocation(u.location, 220) || undefined
+                : undefined,
+          }));
+      }
+
+      const rawShards = Array.isArray(parsed.shards)
+        ? (parsed.shards as Array<Record<string, unknown>>)
+        : [];
+      const prelimFocusNpc =
+        aiFocusNpc ||
+        cutawayDetected.focusNpcName ||
+        dossierUpdates[0]?.name ||
+        '';
+      const isEffectiveCutaway =
+        aiCutawayFlag ||
+        cutawayDetected.isCutaway ||
+        rawShards.some((s) =>
+          /^\[Tuyến NPC:/i.test(String(s?.content || '').trim()),
+        );
+
+      const parsedShards: LongTermMemoryShard[] = [];
+      for (let i = 0; i < Math.min(pageTarget.maxShards, rawShards.length); i += 1) {
+        const s = rawShards[i];
+        if (!s || typeof s !== 'object') continue;
+        const rawNpcs = Array.isArray(s.npcs)
+          ? s.npcs.map((n) => String(n || '').trim()).filter(Boolean)
+          : [];
+        const shardFocusNpc =
+          prelimFocusNpc ||
+          rawNpcs.find(
+            (n) => normalizeCharacterKey(n) !== mcKey && !isGenericCutawayLabel(n),
+          ) ||
+          (isEffectiveCutaway ? 'Nhân vật phụ' : '');
+        const rawContent = String(s.content || '').trim();
+        const prefixedContent =
+          isEffectiveCutaway && shardFocusNpc
+            ? ensureNpcRouteShardPrefix(rawContent, shardFocusNpc)
+            : rawContent;
+        const mergedNpcs =
+          isEffectiveCutaway &&
+          shardFocusNpc &&
+          !isGenericCutawayLabel(shardFocusNpc)
+            ? sanitizeEntityList([shardFocusNpc, ...rawNpcs], 8)
+            : rawNpcs;
+        const rawKw = Array.isArray(s.keywords)
+          ? s.keywords.map((k) => String(k || '').trim()).filter(Boolean)
+          : [];
+        const mergedKw =
+          isEffectiveCutaway &&
+          shardFocusNpc &&
+          !isGenericCutawayLabel(shardFocusNpc)
+            ? Array.from(new Set([shardFocusNpc, ...rawKw]))
+            : rawKw;
+
+        const clean = sanitizeLongTermMemoryShard(
+          {
+            id: `ltm_${sessionKey.slice(-12)}_p${pageNumber}_${parsedShards.length}`,
+            sessionId: sessionKey,
+            pageNumber,
+            content: prefixedContent,
+            location:
+              (typeof s.location === 'string' &&
+                sanitizeMemoryLocation(s.location, 88)) ||
+              defaultLoc ||
+              undefined,
+            npcs: mergedNpcs,
+            keywords: mergedKw,
+            importance:
+              typeof s.importance === 'number' && Number.isFinite(s.importance)
+                ? (Math.min(5, Math.max(1, Math.round(s.importance))) as 1 | 2 | 3 | 4 | 5)
+                : 3,
+            createdAt: Date.now(),
+            updatedAt: Date.now(),
+          },
+          sessionKey,
+        );
+        if (clean) parsedShards.push(clean);
+      }
+      extractedShards = parsedShards;
+    }
+  }
+
+  if (isStale()) return null;
+  const effectiveIsCutaway =
+    aiCutawayFlag ||
+    cutawayDetected.isCutaway ||
+    extractedShards.some((s) => /^\[Tuyến NPC:/i.test(s.content));
+  const resolvedFocusNpc =
+    aiFocusNpc ||
+    cutawayDetected.focusNpcName ||
+    dossierUpdates[0]?.name ||
+    extractedShards[0]?.npcs?.find(
+      (n) => normalizeCharacterKey(n) !== mcKey && !isGenericCutawayLabel(n),
+    ) ||
+    '';
+
+  if (extractedShards.length < pageTarget.minShards) {
+    const localSupplement = buildLocalPageShardsFallback({
+      sessionId: sessionKey,
+      pageNumber,
+      userText: cleanUser,
+      assistantText: fullCleanAssistant || cleanAssistant,
+      knownNames,
+      defaultLocation: defaultLoc,
+      mvuState: turnMvuSnap,
+      isCutawayNpcScene: effectiveIsCutaway,
+      cutawayNpcName: resolvedFocusNpc,
+    });
+    for (const ls of localSupplement) {
+      if (extractedShards.length >= pageTarget.maxShards) break;
+      if (
+        extractedShards.length === 0 ||
+        (!isDuplicateShardContentOnPage(extractedShards, ls.content) &&
+          extractedShards.length < pageTarget.minShards)
+      ) {
+        extractedShards.push({
+          ...ls,
+          id: `ltm_${sessionKey.slice(-12)}_p${pageNumber}_${extractedShards.length}`,
+        });
+      }
+    }
+  }
+
+  // Ensure cutaway events are always reflected directly into the corresponding NPC Dossier
+  if (
+    effectiveIsCutaway &&
+    resolvedFocusNpc &&
+    !isGenericCutawayLabel(resolvedFocusNpc) &&
+    normalizeCharacterKey(resolvedFocusNpc) !== mcKey
+  ) {
+    const focusKey = normalizeCharacterKey(resolvedFocusNpc);
+    const hasFocusUpd = dossierUpdates.some(
+      (u) => normalizeCharacterKey(u.name) === focusKey,
+    );
+    if (!hasFocusUpd && extractedShards[0]) {
+      const strippedSummary = trimToCleanSentence(
+        extractedShards[0].content
+          .replace(/^\[Tuyến NPC:\s*[^\]]+\]\s*/i, '')
+          .trim(),
+        240,
+      );
+      const prevDossier = (mergedMem.npcDossiers || []).find(
+        (d) => normalizeCharacterKey(d.name) === focusKey,
+      );
+      dossierUpdates.unshift({
+        name: resolvedFocusNpc,
+        latestImpression:
+          prevDossier?.latestImpression ||
+          'Đang hoạt động ở tuyến riêng (chưa chạm mặt trực tiếp MC)',
+        activeGoalOrSecret: strippedSummary,
+        location: extractedShards[0].location || prevDossier?.location || defaultLoc,
+      });
+    }
+  }
+
+  // Generate optional embedding vector silently (rate-limit / proxy-error safe)
+  const shardsWithVectors: LongTermMemoryShard[] = [];
+  for (const shard of extractedShards) {
+    if (isStale()) return null;
+    const embedSource = [
+      shard.content,
+      shard.location || '',
+      ...(shard.npcs || []),
+      ...(shard.keywords || []),
+    ]
+      .filter(Boolean)
+      .join(' · ');
+    const vec = await fetchEmbeddingVector(state, embedSource).catch(() => null);
+    if (isStale()) return null;
+    shardsWithVectors.push({
+      ...shard,
+      ...(vec && vec.length > 0 ? { vector: vec } : {}),
+    });
+  }
+
+  if (isStale()) return null;
+  if (shardsWithVectors.length > 0) {
+    await upsertLongTermMemoryShards(shardsWithVectors).catch(() => undefined);
+  }
+  if (isStale()) return null;
+
+  const existingIdb = await getLongTermMemoriesBySession(sessionKey).catch(
+    () => [] as LongTermMemoryShard[],
+  );
+  if (isStale()) return null;
+
+  const allShards = mergeLongTermShardsWithFallback(
+    shardsWithVectors,
+    mergeLongTermShardsWithFallback(
+      existingIdb,
+      mergedMem.longTermShards || [],
+      sessionKey,
+    ),
+    sessionKey,
+  );
+  const compactShards = stripVectorsFromLongTermShards(allShards);
+  const nextDossiers =
+    dossierUpdates.length > 0
+      ? mergeUpdatedNpcDossiers(mergedMem.npcDossiers, dossierUpdates, pageNumber)
+      : sanitizeDynamicNpcDossierList(mergedMem.npcDossiers || []);
+
+  if (isStale()) return null;
+  writeMemoryExtrasCache(sessionKey, {
+    longTermShards: compactShards,
+    npcDossiers: nextDossiers,
+  });
+  if (state.memory) {
+    state.memory.longTermShards = compactShards;
+    state.memory.npcDossiers = nextDossiers;
+  }
+
+  if (shardsWithVectors.length > 0 || dossierUpdates.length > 0) {
+    onLog?.(
+      `[LongTerm RAG] Đã lưu ${shardsWithVectors.length} mảnh ký ức Trang ${pageNumber}${dossierUpdates.length ? ` · cập nhật ${dossierUpdates.length} hồ sơ NPC` : ''}.`,
+    );
+  }
+
+  return {
+    longTermShards: compactShards,
+    npcDossiers: nextDossiers,
+    addedShards: shardsWithVectors,
+  };
+}
+
+export interface MemoryBackfillProgress {
+  running: boolean;
+  currentFromPage: number;
+  currentToPage: number;
+  processedPages: number;
+  totalTargetPages: number;
+  totalStoryPages: number;
+  batchesDone: number;
+  totalBatches: number;
+  phaseLabel: string;
+}
+
+export interface MemoryBackfillCommitPayload {
+  workingScratchpad?: WorkingScratchpadState;
+  workingScratchpadByPage?: Record<number, WorkingScratchpadState>;
+  microSummaries: MicroJournalEntry[];
+  macroSummaries: MacroJournalEntry[];
+  journalLastSummarizedPage: number;
+  longTermShards: LongTermMemoryShard[];
+  npcDossiers: DynamicNpcDossier[];
+}
+
+export interface MemoryBackfillResult {
+  ok: boolean;
+  batchesProcessed: number;
+  shardsAdded: number;
+  stoppedEarly: boolean;
+  error?: string;
+}
+
+function delayAbortableMs(ms: number, signal?: AbortSignal): Promise<void> {
+  if (ms <= 0 || signal?.aborted) return Promise.resolve();
+  return new Promise((resolve) => {
+    const timer = globalThis.setTimeout(() => {
+      if (signal) signal.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      globalThis.clearTimeout(timer);
+      resolve();
+    };
+    if (signal) {
+      signal.addEventListener('abort', onAbort, { once: true });
+    }
+  });
+}
+
+function isDuplicateShardContentOnPage(
+  existingOnPage: LongTermMemoryShard[],
+  candidateContent: string,
+): boolean {
+  const normCand = normalizeMemoryTextKey(candidateContent);
+  if (!normCand) return true;
+  for (const prev of existingOnPage) {
+    const normPrev = normalizeMemoryTextKey(prev.content);
+    if (!normPrev) continue;
+    if (normPrev === normCand) return true;
+    if (
+      normPrev.length >= 24 &&
+      normCand.length >= 24 &&
+      (normPrev.includes(normCand) || normCand.includes(normPrev))
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Batch Backfill (5 pages per single LLM call) for legacy Auto-Saves / JSON saves:
+ * extracts Micro Summaries, merges every 5 micro batches into a Macro Chapter (25 pages),
+ * extracts 3-5 important Long-Term Memory Shards into IndexedDB (with optional embedding),
+ * updates Dynamic NPC Dossiers, and refreshes Working Scratchpad from the latest 2-3 pages.
+ */
+export async function runMemoryBackfillForOldSave(options: {
+  state: ArkState;
+  forceOverwrite?: boolean;
+  signal?: AbortSignal;
+  shouldAbort?: () => boolean;
+  onProgress?: (progress: MemoryBackfillProgress) => void;
+  onBatchCommitted?: (payload: MemoryBackfillCommitPayload) => void;
+  onLog?: (line: string) => void;
+}): Promise<MemoryBackfillResult> {
+  const {
+    state,
+    forceOverwrite = false,
+    signal,
+    shouldAbort,
+    onProgress,
+    onBatchCommitted,
+    onLog,
+  } = options;
+  const turns = state.turns || [];
+  const totalPages = turns.length;
+  if (totalPages <= 1) {
+    return {
+      ok: true,
+      batchesProcessed: 0,
+      shardsAdded: 0,
+      stoppedEarly: false,
+    };
+  }
+
+  const sessionKey = getMemorySessionKey(state);
+  const launchEpoch = getMemorySessionEpoch(sessionKey);
+  const isAborted = () =>
+    Boolean(signal?.aborted) ||
+    getMemorySessionEpoch(sessionKey) !== launchEpoch ||
+    Boolean(shouldAbort?.());
+
+  if (isAborted()) {
+    return {
+      ok: true,
+      batchesProcessed: 0,
+      shardsAdded: 0,
+      stoppedEarly: true,
+    };
+  }
+
+  setLastActiveMemorySessionKey(sessionKey);
+  const existingIdbShards = await getLongTermMemoriesBySession(sessionKey).catch(
+    () => [] as LongTermMemoryShard[],
+  );
+  if (isAborted()) {
+    return {
+      ok: true,
+      batchesProcessed: 0,
+      shardsAdded: 0,
+      stoppedEarly: true,
+    };
+  }
+
+  const baseMem = (state.memory || {
+    enabled: true,
+    autoMemory: true,
+    autoStateTracker: true,
+    autoRollingSummary: true,
+    entries: [],
+    characterStates: [],
+    rollingSummary: { content: '', summarizedUpToTurn: 0, updatedAt: 0 },
+  }) as MemoryManagerConfig;
+  const mergedMem = mergeMemoryWithExtrasCache(baseMem, sessionKey);
+  const allExistingShards = mergeLongTermShardsWithFallback(
+    existingIdbShards,
+    mergedMem.longTermShards || [],
+    sessionKey,
+  );
+
+  const plan = computeMemoryBackfillPlan({
+    totalPages,
+    memory: mergedMem,
+    shards: allExistingShards,
+    forceOverwrite,
+  });
+  if (!plan.hasPending) {
+    return {
+      ok: true,
+      batchesProcessed: 0,
+      shardsAdded: 0,
+      stoppedEarly: false,
+    };
+  }
+
+  const norm = normalizeHierarchicalJournalState(mergedMem);
+  let curMicros = forceOverwrite ? [] : [...norm.microSummaries];
+  let curMacros = forceOverwrite ? [] : [...norm.macroSummaries];
+  let curLastJournalPage = forceOverwrite ? 0 : norm.journalLastSummarizedPage;
+  let curShards = [...allExistingShards];
+  let curDossiers = forceOverwrite
+    ? []
+    : sanitizeDynamicNpcDossierList(mergedMem.npcDossiers || []);
+  let curPad = norm.workingScratchpad;
+  let curPadByPage = { ...norm.workingScratchpadByPage };
+
+  const shardPagesSet = new Set<number>();
+  for (const s of curShards) {
+    if (s && typeof s.pageNumber === 'number' && s.pageNumber >= 1) {
+      shardPagesSet.add(Math.floor(s.pageNumber));
+    }
+  }
+
+  const totalTargetPages = plan.batches.reduce(
+    (sum, b) => sum + (b.toPage - b.fromPage + 1),
+    0,
+  );
+  let processedPagesAcc = 0;
+  let batchesDone = 0;
+  let totalShardsAdded = 0;
+  const hasProxy = Boolean((state.config?.proxyUrl || '').trim());
+  const knownNames = collectKnownMemoryNames(state);
+  const activeComp = getStoryBoundCompanionFromState(state);
+  const mcName = (state.player?.name || activeComp?.mc?.name || '').trim();
+  const mcKey = normalizeCharacterKey(mcName);
+  const latestMvuSnap = resolveMvuSnapshotForPage({
+    turns,
+    pageIndex: Math.max(0, totalPages - 1),
+  }).snapshot;
+  const defaultLoc =
+    extractLocationFromMvuState(
+      latestMvuSnap,
+      turns[totalPages - 1]?.assistant || '',
+    ) ||
+    sanitizeMemoryLocation(mergedMem.characterStates?.find((s) => s.isMc)?.location, 88) ||
+    sanitizeMemoryLocation(state.world?.name, 88) ||
+    '';
+
+  for (let bIdx = 0; bIdx < plan.batches.length; bIdx += 1) {
+    if (isAborted()) {
+      return {
+        ok: true,
+        batchesProcessed: batchesDone,
+        shardsAdded: totalShardsAdded,
+        stoppedEarly: true,
+      };
+    }
+
+    const batch = plan.batches[bIdx];
+    const batchSpan = batch.toPage - batch.fromPage + 1;
+    onProgress?.({
+      running: true,
+      currentFromPage: batch.fromPage,
+      currentToPage: batch.toPage,
+      processedPages: processedPagesAcc,
+      totalTargetPages: Math.max(1, totalTargetPages),
+      totalStoryPages: totalPages,
+      batchesDone,
+      totalBatches: plan.batches.length,
+      phaseLabel: forceOverwrite
+        ? `Đang ghi đè làm mới Tr. ${batch.fromPage}–${batch.toPage} / ${totalPages}...`
+        : `Đang đồng bộ Tr. ${batch.fromPage}–${batch.toPage} / ${totalPages}...`,
+    });
+
+    const cutawayByPage = new Map<number, { isCutaway: boolean; focusNpcName: string }>();
+    const pageTargetsByPage = new Map<
+      number,
+      ReturnType<typeof resolveTargetShardRangeForPage>
+    >();
+    const turnLines: string[] = [];
+    for (let p = batch.fromPage; p <= batch.toPage; p += 1) {
+      const t = turns[p - 1];
+      if (!t) continue;
+      const cutInfo = detectCutawayNpcSceneForMemory({
+        userText: t.user || '',
+        assistantText: t.assistant || '',
+        mcName,
+        knownNames,
+      });
+      cutawayByPage.set(p, cutInfo);
+      const u = trimToCleanSentence(stripStoryPlanningAndMeta(t.user || ''), 280);
+      const fullA = stripStoryPlanningAndMeta(t.assistant || '');
+      const pt = resolveTargetShardRangeForPage(fullA || u);
+      pageTargetsByPage.set(p, pt);
+      const a = trimToCleanSentence(fullA, 2400);
+      if (!u && !a) continue;
+      const cutHint = cutInfo.isCutaway
+        ? ` · Gợi ý cắt cảnh riêng${cutInfo.focusNpcName ? `: ${cutInfo.focusNpcName}` : ''}`
+        : '';
+      const shardReqHint =
+        pt.minShards === pt.maxShards
+          ? `cần ${pt.minShards} mảnh`
+          : `cần ${pt.minShards}–${pt.maxShards} mảnh`;
+      turnLines.push(
+        `[Trang ${p} (~${pt.wordCount} chữ · ${shardReqHint})${cutHint}]${u ? `\nHành động: ${u}` : ''}${a ? `\nDiễn biến: ${a}` : ''}`,
+      );
+    }
+
+    let parsed: Record<string, unknown> | null = null;
+    if (hasProxy && turnLines.length > 0) {
+      const existingDossierSummary = curDossiers
+        .slice(0, 8)
+        .map(
+          (d) =>
+            `- ${d.name} [Tr. ${d.lastSeenPage}]: vị trí="${d.location || 'Chưa rõ'}" | ấn tượng="${d.latestImpression}" | mục tiêu/bí mật="${d.activeGoalOrSecret}" | tài sản="${d.resources || 'Chưa rõ'}"`,
+        )
+        .join('\n');
+
+      const promptText = [
+        `Hãy đồng bộ ký ức lịch sử đầy đủ chi tiết cho lô ${batchSpan} trang cũ (Trang ${batch.fromPage}–${batch.toPage}) trong 1 JSON duy nhất:`,
+        '1) "microSummary": 4–6 gạch đầu dòng chi tiết (mỗi gạch đầu dòng 2–3 câu hoàn chỉnh kết thúc bằng dấu chấm câu, KHÔNG cắt ngang câu) tóm tắt trọn vẹn chặng này (sự kiện cốt lõi, biến động quan hệ NPC, vật phẩm/tài nguyên, manh mối mới và tuyến cắt cảnh quan trọng).',
+        '2) "memories": Trích xuất ký ức dài hạn TỶ LỆ THEO ĐỘ DÀI MỖI TRANG: trang dưới 1.500 chữ tạo đủ 2 mảnh riêng biệt; trang từ 1.500 chữ trở lên (hoặc nhiều phân cảnh) BẮT BUỘC tách thành 3–4 mảnh riêng biệt (mỗi phân cảnh, cuộc gặp gỡ, giao dịch hoặc cắt cảnh thành 1 mảnh). MỖI MẢNH BẮT BUỘC viết 3–5 câu hoàn chỉnh (~70–120 chữ) kết thúc bằng dấu chấm, ghi rõ tên nhân vật, hành động cụ thể, vật phẩm/tài nguyên giao dịch, manh mối/tình báo thu được và kết quả (TUYỆT ĐỐI CẤM tóm tắt 1 câu cộc lốc, KHÔNG cắt cụt câu và KHÔNG mở đầu bằng "Hành động:"; gắn đúng "pageNumber", giữ rõ địa điểm, NPC liên quan và độ quan trọng 1–5). Trong "keywords": CHỈ liệt kê cụm danh từ riêng viết hoa (tên nhân vật, địa danh, môn phái, vật phẩm, công pháp/cảnh giới — tối đa 5 từ khóa, KHÔNG tách thành âm tiết đơn lẻ).',
+        `3) "npcUpdates": Cập nhật "location" (Vị trí địa lý hiện tại: Vùng/Châu lục + Địa điểm cụ thể — CHỈ đổi sang vùng đất mới khi trong trang có hành trình di chuyển hợp lý tương xứng thời gian đã trôi qua, nếu chưa di chuyển giữ nguyên vị trí cũ), "latestImpression" (ấn tượng mới nhất với ${mcName || 'MC'}), "activeGoalOrSecret" (mục tiêu/bí mật) và "resources" (Tài sản & Vật tư hiện có — cập nhật thu nhập, chi tiêu, mua bán, phần thưởng, tổn thất tài nguyên thực tế) cho tối đa 6 NPC thực sự xuất hiện trong lô này (không bịa NPC ngoài cảnh).`,
+        `4) CẢNH CẮT TUYẾN NPC (góc nhìn Thượng Đế / Thế giới song song, KHÔNG có ${mcName || 'MC'} trực tiếp ở đó): nếu trang nào là cảnh cắt sang góc nhìn riêng của NPC khác, đặt "isCutaway": true và "focusNpc": "<Tên NPC>" trong mảnh ký ức trang đó, BẮT BUỘC mở đầu "content" bằng "[Tuyến NPC: <Tên NPC>] ", và cập nhật thẳng diễn biến, vị trí địa lý hiện tại & biến động tài sản/vật tư đó vào "npcUpdates" với đúng "pageNumber".`,
+        existingDossierSummary
+          ? `\nHồ sơ NPC đã ghi nhận (để nối tiếp nhất quán — KHÓA CỨNG vị trí địa lý nếu chưa có di chuyển):\n${existingDossierSummary}`
+          : '',
+        knownNames.length
+          ? `\nNhân vật đã biết: ${knownNames.slice(0, 14).join(', ')}`
+          : '',
+        '',
+        turnLines.join('\n\n'),
+        '',
+        'CHỈ trả về ĐÚNG 1 JSON hợp lệ (không markdown):',
+        `{"microSummary":["...","..."],"memories":[{"pageNumber":${batch.fromPage},"isCutaway":false,"focusNpc":"","content":"3-5 câu hoàn chỉnh (~70-120 chữ), nêu rõ nhân vật, hành động, giao dịch/vật phẩm, manh mối và kết quả","location":"...","npcs":["..."],"keywords":["Tên riêng 1","Vật phẩm 2"],"importance":4}],"npcUpdates":[{"name":"...","pageNumber":${batch.toPage},"location":"Vùng/Châu lục - Địa điểm cụ thể","latestImpression":"...","activeGoalOrSecret":"...","resources":"Ngân lượng/Linh thạch/Vật tư hiện có và biến động mới"}]}`,
+      ]
+        .filter(Boolean)
+        .join('\n');
+
+      const callOptions = {
+        systemPrompt:
+          'Bạn là bộ máy trích xuất ký ức dài hạn chi tiết theo lô cho tiểu thuyết nhập vai. CHỈ trả về JSON hợp lệ, không markdown, không <thinking>.',
+        maxTokens: 4096,
+        taskSlot: 'utility' as const,
+        signal,
+        logPrefix: `[Backfill ${batch.fromPage}-${batch.toPage}]`,
+        onLog,
+      };
+      let aiRes = await callAiJsonOrTextDetailed(state, promptText, callOptions).catch(
+        () => null,
+      );
+      if (aiRes && !aiRes.ok && aiRes.httpStatus === 429 && !isAborted()) {
+        await delayAbortableMs(1800, signal);
+        if (!isAborted()) {
+          aiRes = await callAiJsonOrTextDetailed(state, promptText, callOptions).catch(
+            () => null,
+          );
+        }
+      }
+      if (isAborted()) {
+        return {
+          ok: true,
+          batchesProcessed: batchesDone,
+          shardsAdded: totalShardsAdded,
+          stoppedEarly: true,
+        };
+      }
+      if (aiRes?.ok && aiRes.text) {
+        parsed = parseAiJsonObject(aiRes.text);
+      }
+    }
+
+    // 1) Micro Summary + auto Macro Chapter merge (every 5 micro batches = 25 pages)
+    if (batch.needsMicro) {
+      let newMicro: MicroJournalEntry | null = null;
+      if (parsed && Array.isArray(parsed.microSummary)) {
+        const cleanedBullets = parsed.microSummary
+          .map((b) => String(b || '').trim())
+          .filter((b) => b.length >= 6)
+          .slice(0, 6);
+        if (cleanedBullets.length > 0) {
+          newMicro = {
+            id: `micro_${batch.fromPage}_${batch.toPage}_${Date.now()}`,
+            fromPage: batch.fromPage,
+            toPage: batch.toPage,
+            bullets: cleanedBullets,
+            createdAt: Date.now(),
+          };
+        }
+      }
+      if (!newMicro) {
+        newMicro = buildLocalMicroJournalEntry({
+          fromPage: batch.fromPage,
+          toPage: batch.toPage,
+          turns,
+          knownNames,
+        });
+      }
+      curMicros = sanitizeMicroJournalList([...curMicros, newMicro]);
+      curLastJournalPage = Math.max(curLastJournalPage, batch.toPage);
+
+      while (curMicros.length >= MACRO_JOURNAL_MERGE_BATCH) {
+        const first5 = curMicros.slice(0, MACRO_JOURNAL_MERGE_BATCH);
+        const chFrom = first5[0].fromPage;
+        const chTo = first5[first5.length - 1].toPage;
+        if (chTo - chFrom > MACRO_JOURNAL_MERGE_BATCH * MICRO_JOURNAL_BATCH_PAGES + 4) {
+          break;
+        }
+        const chapterIndex = curMacros.length + 1;
+        let synthesizedMacro: MacroJournalEntry | null = null;
+
+        if (hasProxy && !isAborted()) {
+          const microBlockText = first5
+            .map(
+              (m) =>
+                `[Trang ${m.fromPage}–${m.toPage}]\n${m.bullets.map((b) => `- ${b}`).join('\n')}`,
+            )
+            .join('\n\n');
+          const chapterPrompt = [
+            `Hãy tổng hợp 5 chặng nhật ký sau (Trang ${chFrom}–${chTo}) thành 1 Tóm Tắt Chương (Chương ${chapterIndex}) mạch lạc và đầy đủ chi tiết, độ dài 350–500 chữ, chia thành 2–3 đoạn văn rõ ràng (ngăn cách bằng \\n\\n).`,
+            'Giữ lại bước ngoặt cốt truyện, biến động nhân vật, vật phẩm/cảnh giới chủ chốt, các tuyến cắt cảnh NPC đáng chú ý và nút thắt chưa giải quyết.',
+            '',
+            microBlockText,
+            '',
+            'CHỈ trả về JSON hợp lệ: {"title": "Tên chương ngắn gọn", "summary": "Nội dung tóm tắt 350-500 chữ chia thành các đoạn văn mạch lạc"}',
+          ].join('\n');
+
+          const rawChap = await callAiJsonOrText(state, chapterPrompt, {
+            systemPrompt:
+              'Bạn biên tập Tóm Tắt Chương (25 trang -> 1 chương đầy đủ chi tiết). CHỈ xuất JSON hợp lệ.',
+            maxTokens: 4096,
+            taskSlot: 'utility',
+            signal,
+            logPrefix: '[Backfill Chapter 25P]',
+            onLog,
+          }).catch(() => null);
+          if (isAborted()) {
+            return {
+              ok: true,
+              batchesProcessed: batchesDone,
+              shardsAdded: totalShardsAdded,
+              stoppedEarly: true,
+            };
+          }
+          const parsedChap = rawChap ? parseAiJsonObject(rawChap) : null;
+          if (
+            parsedChap &&
+            typeof parsedChap.summary === 'string' &&
+            parsedChap.summary.trim().length >= 20
+          ) {
+            synthesizedMacro = {
+              id: `macro_${chapterIndex}_${chFrom}_${chTo}_${Date.now()}`,
+              chapterIndex,
+              fromPage: chFrom,
+              toPage: chTo,
+              title:
+                String(parsedChap.title || '').trim() ||
+                `Chương ${chapterIndex} (Tr. ${chFrom}–${chTo})`,
+              summary: parsedChap.summary.trim(),
+              sourceMicros: first5,
+              createdAt: Date.now(),
+            };
+          }
+        }
+
+        if (!synthesizedMacro) {
+          synthesizedMacro = buildLocalMacroChapterSummary({
+            chapterIndex,
+            sourceMicros: first5,
+          });
+        }
+        curMacros = sanitizeMacroJournalList([...curMacros, synthesizedMacro]);
+        curMicros = curMicros.slice(MACRO_JOURNAL_MERGE_BATCH);
+      }
+    }
+
+    // 2) Long-Term Memory Shards (deduplicated per pageNumber, with [Tuyến NPC: <Tên NPC>] prefix on cutaways)
+    const cutawayDossierFallbacks: Array<{
+      pageNumber: number;
+      npcName: string;
+      summary: string;
+      location?: string;
+    }> = [];
+    if (batch.needsShards) {
+      const candidateShards: LongTermMemoryShard[] = [];
+      const perPageCounter = new Map<number, number>();
+      const rawMemories =
+        parsed && Array.isArray(parsed.memories)
+          ? (parsed.memories as Array<Record<string, unknown>>)
+          : [];
+
+      for (const m of rawMemories.slice(0, 24)) {
+        if (!m || typeof m !== 'object') continue;
+        const rawPage =
+          typeof m.pageNumber === 'number' && Number.isFinite(m.pageNumber)
+            ? Math.floor(m.pageNumber)
+            : batch.fromPage;
+        const clampedPage = Math.max(
+          batch.fromPage,
+          Math.min(batch.toPage, rawPage),
+        );
+        const pageMax = pageTargetsByPage.get(clampedPage)?.maxShards ?? 4;
+        if (
+          (!forceOverwrite && shardPagesSet.has(clampedPage)) ||
+          (perPageCounter.get(clampedPage) || 0) >= pageMax
+        ) {
+          continue;
+        }
+
+        const pageCutaway = cutawayByPage.get(clampedPage);
+        const rawContentStr = String(m.content || '').trim();
+        const rawFocusNpc =
+          typeof m.focusNpc === 'string' ? m.focusNpc.trim() : '';
+        const validAiFocus =
+          rawFocusNpc &&
+          !isGenericCutawayLabel(rawFocusNpc) &&
+          normalizeCharacterKey(rawFocusNpc) !== mcKey
+            ? rawFocusNpc
+            : '';
+        const rawNpcs = Array.isArray(m.npcs)
+          ? m.npcs.map((n) => String(n || '').trim()).filter(Boolean)
+          : [];
+        const isItemCutaway =
+          Boolean(m.isCutaway) ||
+          Boolean(pageCutaway?.isCutaway) ||
+          /^\[Tuyến NPC:/i.test(rawContentStr);
+        const resolvedFocusNpc =
+          validAiFocus ||
+          pageCutaway?.focusNpcName ||
+          rawNpcs.find(
+            (n) => normalizeCharacterKey(n) !== mcKey && !isGenericCutawayLabel(n),
+          ) ||
+          (isItemCutaway ? 'Nhân vật phụ' : '');
+
+        const contentStr =
+          isItemCutaway && resolvedFocusNpc
+            ? ensureNpcRouteShardPrefix(rawContentStr, resolvedFocusNpc)
+            : rawContentStr;
+        const existingOnPage = forceOverwrite
+          ? []
+          : curShards.filter((s) => s.pageNumber === clampedPage);
+        if (
+          isDuplicateShardContentOnPage(
+            [...existingOnPage, ...candidateShards.filter((c) => c.pageNumber === clampedPage)],
+            contentStr,
+          )
+        ) {
+          continue;
+        }
+
+        const idxInPage = perPageCounter.get(clampedPage) || 0;
+        perPageCounter.set(clampedPage, idxInPage + 1);
+        const mergedNpcs =
+          isItemCutaway &&
+          resolvedFocusNpc &&
+          !isGenericCutawayLabel(resolvedFocusNpc)
+            ? sanitizeEntityList([resolvedFocusNpc, ...rawNpcs], 8)
+            : rawNpcs;
+        const rawKw = Array.isArray(m.keywords)
+          ? m.keywords.map((k) => String(k || '').trim()).filter(Boolean)
+          : [];
+        const mergedKw =
+          isItemCutaway &&
+          resolvedFocusNpc &&
+          !isGenericCutawayLabel(resolvedFocusNpc)
+            ? Array.from(new Set([resolvedFocusNpc, ...rawKw]))
+            : rawKw;
+
+        const pageMvuSnap = resolveMvuSnapshotForPage({
+          turns,
+          pageIndex: Math.max(0, clampedPage - 1),
+        }).snapshot;
+        const pageFallbackLoc =
+          extractLocationFromMvuState(
+            pageMvuSnap,
+            turns[clampedPage - 1]?.assistant || '',
+          ) || defaultLoc;
+        const cleanShard = sanitizeLongTermMemoryShard(
+          {
+            id: `ltm_${sessionKey.slice(-12)}_p${clampedPage}_${idxInPage}`,
+            sessionId: sessionKey,
+            pageNumber: clampedPage,
+            content: contentStr,
+            location:
+              (typeof m.location === 'string' &&
+                sanitizeMemoryLocation(m.location, 88)) ||
+              pageFallbackLoc ||
+              undefined,
+            npcs: mergedNpcs,
+            keywords: mergedKw,
+            importance:
+              typeof m.importance === 'number' && Number.isFinite(m.importance)
+                ? (Math.min(5, Math.max(1, Math.round(m.importance))) as 1 | 2 | 3 | 4 | 5)
+                : 3,
+            createdAt: Date.now(),
+            updatedAt: Date.now(),
+          },
+          sessionKey,
+        );
+        if (cleanShard) {
+          candidateShards.push(cleanShard);
+          if (
+            isItemCutaway &&
+            resolvedFocusNpc &&
+            !isGenericCutawayLabel(resolvedFocusNpc) &&
+            normalizeCharacterKey(resolvedFocusNpc) !== mcKey
+          ) {
+            cutawayDossierFallbacks.push({
+              pageNumber: clampedPage,
+              npcName: resolvedFocusNpc,
+              location: cleanShard.location,
+              summary: trimToCleanSentence(
+                cleanShard.content
+                  .replace(/^\[Tuyến NPC:\s*[^\]]+\]\s*/i, '')
+                  .trim(),
+                240,
+              ),
+            });
+          }
+        }
+      }
+
+      for (let p = batch.fromPage; p <= batch.toPage; p += 1) {
+        if (!forceOverwrite && shardPagesSet.has(p)) continue;
+        const pt = pageTargetsByPage.get(p);
+        const minForPage = pt?.minShards ?? 2;
+        const maxForPage = pt?.maxShards ?? 4;
+        const existingCandidatesOnPage = candidateShards.filter(
+          (c) => c.pageNumber === p,
+        );
+        if (existingCandidatesOnPage.length >= minForPage) continue;
+
+        const t = turns[p - 1];
+        if (!t) continue;
+        const pageCut = cutawayByPage.get(p);
+        const pageMvuSnap = resolveMvuSnapshotForPage({
+          turns,
+          pageIndex: Math.max(0, p - 1),
+        }).snapshot;
+        const pageFallbackLoc =
+          extractLocationFromMvuState(pageMvuSnap, t.assistant || '') ||
+          defaultLoc;
+        const localList = buildLocalPageShardsFallback({
+          sessionId: sessionKey,
+          pageNumber: p,
+          userText: stripStoryPlanningAndMeta(t.user || ''),
+          assistantText: stripStoryPlanningAndMeta(t.assistant || ''),
+          knownNames,
+          defaultLocation: pageFallbackLoc,
+          mvuState: pageMvuSnap,
+          isCutawayNpcScene: pageCut?.isCutaway,
+          cutawayNpcName: pageCut?.focusNpcName,
+        });
+        const existingPool = forceOverwrite
+          ? existingCandidatesOnPage
+          : [...curShards.filter((s) => s.pageNumber === p), ...existingCandidatesOnPage];
+        for (const ls of localList) {
+          const curPageCount = candidateShards.filter((c) => c.pageNumber === p).length;
+          if (curPageCount >= maxForPage || curPageCount >= minForPage) break;
+          if (curPageCount === 0 || !isDuplicateShardContentOnPage(existingPool, ls.content)) {
+            const idxOnPage = perPageCounter.get(p) || curPageCount;
+            perPageCounter.set(p, idxOnPage + 1);
+            const supplemented: LongTermMemoryShard = {
+              ...ls,
+              id: `ltm_${sessionKey.slice(-12)}_p${p}_${idxOnPage}`,
+            };
+            candidateShards.push(supplemented);
+            existingPool.push(supplemented);
+            if (
+              pageCut?.isCutaway &&
+              pageCut.focusNpcName &&
+              !isGenericCutawayLabel(pageCut.focusNpcName)
+            ) {
+              cutawayDossierFallbacks.push({
+                pageNumber: p,
+                npcName: pageCut.focusNpcName,
+                location: supplemented.location,
+                summary: trimToCleanSentence(
+                  supplemented.content
+                    .replace(/^\[Tuyến NPC:\s*[^\]]+\]\s*/i, '')
+                    .trim(),
+                  240,
+                ),
+              });
+            }
+          }
+        }
+      }
+
+      const shardsWithVectors: LongTermMemoryShard[] = [];
+      for (const shard of candidateShards) {
+        if (isAborted()) {
+          return {
+            ok: true,
+            batchesProcessed: batchesDone,
+            shardsAdded: totalShardsAdded,
+            stoppedEarly: true,
+          };
+        }
+        const embedSource = [
+          shard.content,
+          shard.location || '',
+          ...(shard.npcs || []),
+          ...(shard.keywords || []),
+        ]
+          .filter(Boolean)
+          .join(' · ');
+        const vec = await fetchEmbeddingVector(state, embedSource, signal).catch(
+          () => null,
+        );
+        if (isAborted()) {
+          return {
+            ok: true,
+            batchesProcessed: batchesDone,
+            shardsAdded: totalShardsAdded,
+            stoppedEarly: true,
+          };
+        }
+        shardsWithVectors.push({
+          ...shard,
+          ...(vec && vec.length > 0 ? { vector: vec } : {}),
+        });
+      }
+
+      if (forceOverwrite) {
+        await deleteLongTermMemoriesInRange(
+          sessionKey,
+          batch.fromPage,
+          batch.toPage,
+        ).catch(() => undefined);
+        curShards = curShards.filter(
+          (s) => s.pageNumber < batch.fromPage || s.pageNumber > batch.toPage,
+        );
+      }
+
+      if (shardsWithVectors.length > 0) {
+        await upsertLongTermMemoryShards(shardsWithVectors).catch(() => undefined);
+        curShards = mergeLongTermShardsWithFallback(
+          shardsWithVectors,
+          curShards,
+          sessionKey,
+        );
+        for (const s of shardsWithVectors) {
+          shardPagesSet.add(s.pageNumber);
+        }
+        totalShardsAdded += shardsWithVectors.length;
+      }
+    }
+
+    // 3) NPC Updates grouped by pageNumber (including automatic cutaway NPC fallback updates)
+    {
+      const updatesByPage = new Map<
+        number,
+        Array<{
+          name: string;
+          latestImpression?: string;
+          activeGoalOrSecret?: string;
+          resources?: string;
+          location?: string;
+        }>
+      >();
+      if (parsed && Array.isArray(parsed.npcUpdates)) {
+        for (const rawUpd of (parsed.npcUpdates as Array<Record<string, unknown>>).slice(0, 8)) {
+          if (!rawUpd || typeof rawUpd.name !== 'string') continue;
+          const cleanName = rawUpd.name.trim();
+          if (cleanName.length < 2 || normalizeCharacterKey(cleanName) === mcKey) {
+            continue;
+          }
+          const updPage =
+            typeof rawUpd.pageNumber === 'number' &&
+            Number.isFinite(rawUpd.pageNumber)
+              ? Math.max(
+                  batch.fromPage,
+                  Math.min(batch.toPage, Math.floor(rawUpd.pageNumber)),
+                )
+              : batch.toPage;
+          const list = updatesByPage.get(updPage) || [];
+          list.push({
+            name: cleanName,
+            latestImpression:
+              typeof rawUpd.latestImpression === 'string'
+                ? rawUpd.latestImpression.trim()
+                : undefined,
+            activeGoalOrSecret:
+              typeof rawUpd.activeGoalOrSecret === 'string'
+                ? rawUpd.activeGoalOrSecret.trim()
+                : undefined,
+            resources:
+              typeof rawUpd.resources === 'string'
+                ? rawUpd.resources.trim()
+                : undefined,
+            location:
+              typeof rawUpd.location === 'string'
+                ? sanitizeMemoryLocation(rawUpd.location, 220) || undefined
+                : undefined,
+          });
+          updatesByPage.set(updPage, list);
+        }
+      }
+      for (const fb of cutawayDossierFallbacks) {
+        const fbKey = normalizeCharacterKey(fb.npcName);
+        if (!fbKey || fbKey === mcKey) continue;
+        const alreadyInBatch = Array.from(updatesByPage.values()).some((arr) =>
+          arr.some((item) => normalizeCharacterKey(item.name) === fbKey),
+        );
+        if (alreadyInBatch) continue;
+        const prevDossier = curDossiers.find(
+          (d) => normalizeCharacterKey(d.name) === fbKey,
+        );
+        const list = updatesByPage.get(fb.pageNumber) || [];
+        list.push({
+          name: fb.npcName,
+          latestImpression:
+            prevDossier?.latestImpression ||
+            'Đang hoạt động ở tuyến riêng (chưa chạm mặt trực tiếp MC)',
+          activeGoalOrSecret: fb.summary,
+          location: fb.location || prevDossier?.location || defaultLoc,
+        });
+        updatesByPage.set(fb.pageNumber, list);
+      }
+      const orderedPages = Array.from(updatesByPage.keys()).sort((a, b) => a - b);
+      for (const p of orderedPages) {
+        curDossiers = mergeUpdatedNpcDossiers(
+          curDossiers,
+          updatesByPage.get(p) || [],
+          p,
+        );
+      }
+    }
+
+    if (isAborted()) {
+      return {
+        ok: true,
+        batchesProcessed: batchesDone,
+        shardsAdded: totalShardsAdded,
+        stoppedEarly: true,
+      };
+    }
+
+    // Persist immediately after each 5-page batch so stopping mid-way keeps everything synced so far
+    const compactShards = stripVectorsFromLongTermShards(curShards);
+    writeMemoryExtrasCache(
+      sessionKey,
+      {
+        microSummaries: curMicros,
+        macroSummaries: curMacros,
+        journalLastSummarizedPage: curLastJournalPage,
+        longTermShards: compactShards,
+        npcDossiers: curDossiers,
+      },
+      { replaceJournal: true },
+    );
+    onBatchCommitted?.({
+      microSummaries: curMicros,
+      macroSummaries: curMacros,
+      journalLastSummarizedPage: curLastJournalPage,
+      longTermShards: compactShards,
+      npcDossiers: curDossiers,
+    });
+
+    batchesDone += 1;
+    processedPagesAcc += batchSpan;
+    onLog?.(
+      `[Backfill] Đã đồng bộ xong Tr. ${batch.fromPage}–${batch.toPage} / ${totalPages}.`,
+    );
+
+    const hasMoreWork = bIdx < plan.batches.length - 1 || plan.needsScratchpad;
+    if (hasMoreWork) {
+      await delayAbortableMs(500, signal);
+    }
+  }
+
+  // Update Working Scratchpad from the last 2-3 pages of the old save
+  if (!isAborted() && plan.needsScratchpad) {
+    onProgress?.({
+      running: true,
+      currentFromPage: Math.max(1, totalPages - 2),
+      currentToPage: totalPages,
+      processedPages: Math.max(0, totalTargetPages),
+      totalTargetPages: Math.max(1, totalTargetPages),
+      totalStoryPages: totalPages,
+      batchesDone,
+      totalBatches: plan.batches.length,
+      phaseLabel: `Đang cập nhật Nháp Hiện Trường (Tr. ${Math.max(1, totalPages - 2)}–${totalPages})...`,
+    });
+
+    const tailFrom = Math.max(1, totalPages - 2);
+    const tailLines: string[] = [];
+    for (let p = tailFrom; p <= totalPages; p += 1) {
+      const t = turns[p - 1];
+      if (!t) continue;
+      const u = trimToCleanSentence(stripStoryPlanningAndMeta(t.user || ''), 240);
+      const a = trimToCleanSentence(
+        stripStoryPlanningAndMeta(t.assistant || ''),
+        850,
+      );
+      if (!u && !a) continue;
+      tailLines.push(
+        `[Trang ${p}]${u ? `\nHành động: ${u}` : ''}${a ? `\nDiễn biến: ${a}` : ''}`,
+      );
+    }
+
+    const lastTurn = turns[totalPages - 1];
+    const tailCutaway = detectCutawayNpcSceneForMemory({
+      userText: lastTurn?.user || '',
+      assistantText: lastTurn?.assistant || '',
+      mcName,
+      knownNames,
+    });
+    let latestMcAnchorSnippet = '';
+    if (tailCutaway.isCutaway && !curPad?.mcLocationAndStatus) {
+      for (let p = totalPages - 1; p >= 1; p -= 1) {
+        const pt = turns[p - 1];
+        if (!pt) continue;
+        const pCut = detectCutawayNpcSceneForMemory({
+          userText: pt.user || '',
+          assistantText: pt.assistant || '',
+          mcName,
+          knownNames,
+        });
+        if (!pCut.isCutaway) {
+          const pAssist = trimToCleanSentence(
+            stripStoryPlanningAndMeta(pt.assistant || ''),
+            420,
+          );
+          if (pAssist) {
+            latestMcAnchorSnippet = `[Tuyến chính gần nhất · Trang ${p}]: ${pAssist}`;
+          }
+          break;
+        }
+      }
+    }
+    let nextPad: WorkingScratchpadState | null = null;
+    if (hasProxy && tailLines.length > 0) {
+      const padPrompt = [
+        `Hãy tổng hợp Bảng Nháp Hiện Trường (Working Scratchpad — tối đa ~160 từ) dựa trên ${totalPages - tailFrom + 1} trang cuối của save (Trang ${tailFrom}–${totalPages}):`,
+        `0) mc_location_status: [Vị trí & trạng thái nhân vật chính] — 1 câu ngắn ghi rõ địa điểm hiện tại VÀ hành động/trạng thái đang dở của nhân vật chính (${mcName || 'Main'}).${tailCutaway.isCutaway ? ` Lưu ý: Trang cuối đang cắt cảnh sang NPC (${tailCutaway.focusNpcName || 'tuyến riêng'}), hãy tra tuyến chính gần nhất hoặc khối [Thế giới song song] để giữ đúng vị trí & trạng thái của ${mcName || 'Main'}, CẤM nhầm sang địa điểm cảnh cắt.` : ''}`,
+        'a) immediate_goal: 1 câu ngắn nêu mục tiêu ngay trước mắt ở cảnh cuối cùng.',
+        'b) present_npcs: tối đa 8 NPC đang có mặt trực tiếp ở cảnh cuối cùng.',
+        'c) active_items: tối đa 6 vật phẩm / vũ khí vừa rút ra hoặc thay đổi.',
+        'd) active_promises: tối đa 5 lời hứa / kèo còn hiệu lực lúc này.',
+        latestMcAnchorSnippet ? `\n${latestMcAnchorSnippet}` : '',
+        '',
+        tailLines.join('\n\n'),
+        '',
+        'CHỈ trả về ĐÚNG 1 JSON hợp lệ: {"mc_location_status":"...","immediate_goal":"...","present_npcs":["..."],"active_items":["..."],"active_promises":["..."]}',
+      ]
+        .filter(Boolean)
+        .join('\n');
+
+      const rawPad = await callAiJsonOrText(state, padPrompt, {
+        systemPrompt:
+          'Bạn là bộ nhớ Working Scratchpad siêu gọn. CHỈ xuất JSON hợp lệ, không markdown.',
+        maxTokens: 4096,
+        taskSlot: 'utility',
+        signal,
+        logPrefix: '[Backfill Scratchpad]',
+        onLog,
+      }).catch(() => null);
+      if (isAborted()) {
+        return {
+          ok: true,
+          batchesProcessed: batchesDone,
+          shardsAdded: totalShardsAdded,
+          stoppedEarly: true,
+        };
+      }
+      const parsedPad = rawPad ? parseAiJsonObject(rawPad) : null;
+      if (parsedPad) {
+        const mcLocationAndStatus =
+          String(
+            parsedPad.mc_location_status ?? parsedPad.mcLocationAndStatus ?? '',
+          ).trim() ||
+          curPad?.mcLocationAndStatus ||
+          defaultLoc;
+        nextPad = sanitizeWorkingScratchpad({
+          mcLocationAndStatus,
+          immediateGoal: String(
+            parsedPad.immediate_goal ?? parsedPad.immediateGoal ?? '',
+          ),
+          presentNpcs: Array.isArray(parsedPad.present_npcs ?? parsedPad.presentNpcs)
+            ? ((parsedPad.present_npcs ?? parsedPad.presentNpcs) as unknown[]).map(
+                (v) => String(v || ''),
+              )
+            : [],
+          activeItems: Array.isArray(parsedPad.active_items ?? parsedPad.activeItems)
+            ? ((parsedPad.active_items ?? parsedPad.activeItems) as unknown[]).map(
+                (v) => String(v || ''),
+              )
+            : [],
+          activePromises: Array.isArray(
+            parsedPad.active_promises ?? parsedPad.activePromises,
+          )
+            ? ((parsedPad.active_promises ?? parsedPad.activePromises) as unknown[]).map(
+                (v) => String(v || ''),
+              )
+            : [],
+          lastTurnNumber: totalPages,
+          updatedAt: Date.now(),
+        });
+      }
+    }
+
+    if (!nextPad || !hasWorkingScratchpadContent(nextPad)) {
+      const cleanUser = stripStoryPlanningAndMeta(lastTurn?.user || '');
+      const cleanAssistant = stripStoryPlanningAndMeta(lastTurn?.assistant || '');
+      const sceneFocus = resolveActiveSceneCharacters({
+        currentUserText: cleanUser,
+        currentAiText: cleanAssistant,
+        recentTurns: turns.slice(Math.max(0, totalPages - 3), totalPages - 1),
+        mcName,
+        mcPronoun: activeComp?.mc?.pronoun || state.player?.pronoun || '',
+        mcAbsentAtStart: Boolean(state.player?.absentAtStart),
+        npcs: activeComp?.npcs || [],
+        portraits: state.portraitBank?.portraits || [],
+        characterStates: mergedMem.characterStates || [],
+        isolateUnconfirmedPortraits: true,
+      });
+      nextPad = extractLocalWorkingScratchpad({
+        userText: cleanUser,
+        assistantText: cleanAssistant,
+        turnNumber: totalPages,
+        prevPad: curPad,
+        presentNpcsHint: sceneFocus.presentNames,
+        knownNames,
+        mcName,
+        isCutawayNpcScene: tailCutaway.isCutaway,
+        defaultMcLocation: defaultLoc,
+      });
+    }
+
+    if (!isAborted()) {
+      curPad = nextPad;
+      curPadByPage = sanitizeWorkingScratchpadByPage({
+        ...curPadByPage,
+        [totalPages]: curPad,
+      });
+      writeMemoryExtrasCache(sessionKey, {
+        workingScratchpad: curPad,
+        workingScratchpadByPage: curPadByPage,
+      });
+      onBatchCommitted?.({
+        workingScratchpad: curPad,
+        workingScratchpadByPage: curPadByPage,
+        microSummaries: curMicros,
+        macroSummaries: curMacros,
+        journalLastSummarizedPage: curLastJournalPage,
+        longTermShards: stripVectorsFromLongTermShards(curShards),
+        npcDossiers: curDossiers,
+      });
+    }
+  }
+
+  return {
+    ok: true,
+    batchesProcessed: batchesDone,
+    shardsAdded: totalShardsAdded,
+    stoppedEarly: isAborted(),
+  };
 }
 
 export const SEEDREAM_REQUEST_TIMEOUT_MS = 180_000;

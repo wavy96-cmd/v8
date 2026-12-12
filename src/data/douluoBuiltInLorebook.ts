@@ -107,6 +107,8 @@ const DOULUO_BUILTIN_RAW: RawDouluoEntry[] = [
       '3. NHỊP KỂ & VĂN PHONG HUYỀN HUYỄN ĐẤU LA:',
       '- Nhịp kể hào hùng, sắc nét khi giao chiến: miêu tả rõ ánh sáng Hồn Hoàn bay lên theo đúng thứ tự màu sắc, uy áp Võ Hồn, đòn Hồn Kỹ có tên gọi và hiệu ứng chuẩn xác, độ chênh lệch cấp bậc Hồn lực và mưu lược giữa các thế lực.',
       '- Không buff phi lý: Hồn lực tăng có lộ trình, vượt cấp hấp thụ Hồn Hoàn phải chịu áp lực thân thể/tinh thần thực tế trừ khi có Tiên Thảo, Huyết mạch cực hạn hoặc Thể chất đặc thù.',
+      '4. KHUNG UI CARD TỰ ĐỘNG:',
+      '- Bọc gọn bảng giám định Võ Hồn · Hồn Hoàn · Hồn Cốt · Đấu Khải vào `:::system`, truyền âm Hồn Đạo Khí / tin nhắn đồng đội vào `:::chat`, bảng xếp hạng đại hội / thông cáo Võ Hồn Điện · Truyền Linh Tháp vào `:::news`, và bảng đấu giá · giao dịch vào `:::dashboard`.',
     ].join('\n'),
   },
   {

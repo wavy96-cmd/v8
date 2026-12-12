@@ -83,7 +83,8 @@ const RAW_EIDOLON_VRMMO_BUILTIN_ENTRIES: WorldLorebookEntry[] = [
 
 3. Quy Tắc Đồng Bộ <mvu_state>:
 - Cuối mỗi lượt trả lời, cập nhật chính xác khối trạng thái [EIDOLON: ROYAL ROAD · THẾ GIỚI THỰC & VRMMO HUD].
-- Dòng 📜 Nghề nghiệp và 🧬 Tiến hóa phải phản ánh đúng nghề hiện tại của nhân vật và lộ trình tiến hóa 4 bậc.`,
+- Dòng 📜 Nghề nghiệp và 🧬 Tiến hóa phải phản ánh đúng nghề hiện tại của nhân vật và lộ trình tiến hóa 4 bậc.
+- Khung UI Card tự động: bọc thông báo AI Versailles / bảng giám định trang bị · kỹ năng · nhiệm vụ vào \`:::system\`, nhóm chat / tin nhắn đời thực vào \`:::chat\`, tin tức cộng đồng / BXH vào \`:::news\`, và bảng sàn RMT / giao dịch công hội vào \`:::dashboard\`.`,
     enabled: true,
     constant: true,
     order: 100,

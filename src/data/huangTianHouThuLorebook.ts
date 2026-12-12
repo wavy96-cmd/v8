@@ -427,7 +427,9 @@ export function getHuangTianHouThuBuiltInLorebookEntries(): WorldLorebookEntry[]
    - Miêu tả cụ thể luồng linh khí xoay chuyển trong kinh mạch, cảm giác thần thức quét qua từng phiến đá giọt sương, hơi lạnh của dị chất, mùi thảo dược – hương trầm – máu tanh, uy áp vô hình đè nặng lên lồng ngực khi đối diện cường giả.
 3. KẾT LƯỢT MỞ BIẾN SỐ:
    - Không viết thay hành động hay quyết định lớn của nhân vật chính.
-   - Cuối phần tự sự luôn khép lại bằng một biến số tự nhiên, ánh nhìn thăm dò, tiếng động dị thường hoặc điềm báo thiên cơ mở ra nhiều hướng xử lý cho lượt kế tiếp.`,
+   - Cuối phần tự sự luôn khép lại bằng một biến số tự nhiên, ánh nhìn thăm dò, tiếng động dị thường hoặc điềm báo thiên cơ mở ra nhiều hướng xử lý cho lượt kế tiếp.
+4. KHUNG UI CARD TỰ ĐỘNG:
+   - Khi có truyền âm ngọc giản / mật tín hãy bọc vào \`:::chat\`; giám định cổ bảo · dị chất · mệnh đăng hoặc cảnh báo cấm chế vào \`:::system\`; bảng Thiên Cơ / cáo thị đạo vực vào \`:::news\`; bảng giao dịch / đấu giá tông môn vào \`:::dashboard\`.`,
     },
     {
       uid: 6,

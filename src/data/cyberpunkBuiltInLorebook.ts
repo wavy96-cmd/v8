@@ -608,6 +608,7 @@ export const CYBERPUNK_BUILTIN_LOREBOOK_ENTRIES: WorldLorebookEntry[] = [
       '- Giọng văn lạnh lùng, sắc nét, giàu chi tiết vật lý & công nghệ: tiếng quạt tản nhiệt công nghiệp, ánh đèn neon xanh-đỏ loang trên vũng mưa axit, độ giật kim loại của vũ khí, dòng thông số lướt qua góc võng mạc, mùi ozone và mì tổng hợp nóng.',
       '- Mọi lựa chọn đều có cái giá rõ ràng: dùng cấy ghép mạnh tiêu tốn Nhân Tính, nhận hợp đồng từ một Tập Đoàn có thể khiến Tập Đoàn đối thủ hạ danh vọng hoặc cử đội truy sát.',
       '- Không điều khiển hành động/lời nói thay nhân vật chính. Cuối mỗi lượt BẮT BUỘC xuất khối `<UpdateVariable><Analysis>...</Analysis><JSONPatch>[...]</JSONPatch></UpdateVariable>` chuẩn JSON để đồng bộ Đầu Cuối Neural-Link (khối này tự động ẩn khỏi khung truyện).',
+      '- Khung UI Card tự động: bọc cảnh báo Neural-Link / quét võng mạc / hack ICE vào `:::system`, tin nhắn Holo-Call / mạng ngầm Net vào `:::chat`, bản tin NCPD / tập đoàn vào `:::news`, và bảng hợp đồng Fixer / giao dịch Eurodollar vào `:::dashboard`.',
     ].join('\n'),
     enabled: true,
     constant: true,

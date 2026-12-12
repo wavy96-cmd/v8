@@ -264,6 +264,7 @@ import {
   AVATAR_COMFYUI_TIMEOUT_MS,
   AVATAR_SEEDREAM_TIMEOUT_MS,
   buildCharacterPortraitPrompt,
+  bumpMemorySessionEpoch,
   computeAvatarSignature,
   CUSTOM_IMAGE_REQUEST_TIMEOUT_MS,
   detectCharactersInTurnForPortraits,
@@ -275,6 +276,8 @@ import {
   generateCharacterPortraitImage,
   generateStoryImage,
   generateTurnSuggestionsWithAi,
+  getMemorySessionEpoch,
+  getMemorySessionKey,
   isComfyUiBusy,
   LATENT_REQUEST_TIMEOUT_MS,
   mergeCharacterIdentityLock,
@@ -284,9 +287,14 @@ import {
   resolveActiveSceneCharacters,
   resolveStoryBeatPromptsForTurn,
   runAiMemorySync,
+  runHierarchicalJournalStep,
+  runLongTermMemoryAndNpcDossierStep,
+  runMemoryBackfillForOldSave,
   runRollingSummaryUpdate,
+  runWorkingScratchpadUpdate,
   stripStoryPlanningAndMeta,
   verifyCharacterImageAgainstReferenceWithAi,
+  type MemoryBackfillProgress,
 } from './utils/api';
 import {
   extractMvuStateFromText,
@@ -331,8 +339,18 @@ import {
 } from './utils/characterUtils';
 import {
   compactLongTermMemory,
+  deleteLongTermMemoriesFromPage,
   extractLocalLongTermMemories,
+  getLongTermMemoriesBySession,
+  mergeLongTermShardsWithFallback,
   mergeMemoryEntries,
+  mergeMemoryWithExtrasCache,
+  replaceSessionLongTermMemories,
+  rollbackHierarchicalJournalToPage,
+  rollbackMemoryExtrasCacheToPage,
+  rollbackNpcDossiersToPage,
+  stripVectorsFromLongTermShards,
+  writeMemoryExtrasCache,
 } from './utils/longTermMemory';
 import {
   buildSuggestedEntitiesNote,
@@ -1108,6 +1126,9 @@ export default function App() {
   const [isSyncingMemory, setIsSyncingMemory] = useState(false);
   const [isSyncingStates, setIsSyncingStates] = useState(false);
   const [isSummarizing, setIsSummarizing] = useState(false);
+  const [memoryBackfillProgress, setMemoryBackfillProgress] =
+    useState<MemoryBackfillProgress | null>(null);
+  const memoryBackfillAbortRef = useRef<AbortController | null>(null);
   const [isGeneratingSuggestions, setIsGeneratingSuggestions] = useState(false);
   const [proxyLogs, setProxyLogs] = useState<string[]>(INITIAL_PROXY_LOGS);
   const [switchMcModalOpen, setSwitchMcModalOpen] = useState(false);
@@ -2493,6 +2514,9 @@ export default function App() {
       stateOverride?: ArkState,
     ) => {
       const working = stateOverride || stateRef.current;
+      const launchSessionKey = getMemorySessionKey(working);
+      const launchEpoch = getMemorySessionEpoch(launchSessionKey);
+      const targetTurnId = working.turns?.[turnIndex]?.id || '';
       if (mode === 'memory' || mode === 'both') setIsSyncingMemory(true);
       if (mode === 'state' || mode === 'both') setIsSyncingStates(true);
 
@@ -2515,6 +2539,22 @@ export default function App() {
       } finally {
         if (mode === 'memory' || mode === 'both') setIsSyncingMemory(false);
         if (mode === 'state' || mode === 'both') setIsSyncingStates(false);
+      }
+
+      const curAfterSync = stateRef.current;
+      const syncStale =
+        getMemorySessionKey(curAfterSync) !== launchSessionKey ||
+        getMemorySessionEpoch(launchSessionKey) !== launchEpoch ||
+        curAfterSync.turns.length <= turnIndex ||
+        (Boolean(targetTurnId) &&
+          curAfterSync.turns?.[turnIndex]?.id !== targetTurnId);
+      if (syncStale) {
+        return {
+          ok: false,
+          addedMemories: 0,
+          updatedStates: 0,
+          error: 'Phiên hoặc trang đã thay đổi trong lúc đồng bộ.',
+        };
       }
 
       if (!res.ok) {
@@ -2721,6 +2761,8 @@ export default function App() {
       stateOverride?: ArkState,
     ) => {
       const working = stateOverride || stateRef.current;
+      const launchSessionKey = getMemorySessionKey(working);
+      const launchEpoch = getMemorySessionEpoch(launchSessionKey);
       setIsSummarizing(true);
       let res: Awaited<ReturnType<typeof runRollingSummaryUpdate>>;
       try {
@@ -2739,6 +2781,14 @@ export default function App() {
         };
       } finally {
         setIsSummarizing(false);
+      }
+
+      const curAfterSummary = stateRef.current;
+      if (
+        getMemorySessionKey(curAfterSummary) !== launchSessionKey ||
+        getMemorySessionEpoch(launchSessionKey) !== launchEpoch
+      ) {
+        return;
       }
 
       if (!res.ok) {
@@ -2773,6 +2823,129 @@ export default function App() {
     },
     [appendProxyLog, showBanner, updateMemoryWithCompanionSync],
   );
+
+  const handleStopMemoryBackfill = useCallback(() => {
+    if (memoryBackfillAbortRef.current) {
+      memoryBackfillAbortRef.current.abort();
+      memoryBackfillAbortRef.current = null;
+    }
+    setMemoryBackfillProgress(null);
+  }, []);
+
+  const handleStartMemoryBackfill = useCallback(async (backfillOpts?: { forceOverwrite?: boolean }) => {
+    if (memoryBackfillAbortRef.current) return;
+    if (isGeneratingRef.current) {
+      showBanner('Vui lòng đợi AI viết xong trang hiện tại rồi đồng bộ.', 'err');
+      return;
+    }
+    const snapshot = stateRef.current;
+    if ((snapshot.turns?.length || 0) <= 1) return;
+
+    const forceOverwrite = Boolean(backfillOpts?.forceOverwrite);
+    const launchSessionKey = getMemorySessionKey(snapshot);
+    const launchEpoch = getMemorySessionEpoch(launchSessionKey);
+    const controller = new AbortController();
+    memoryBackfillAbortRef.current = controller;
+
+    setMemoryBackfillProgress({
+      running: true,
+      currentFromPage: 1,
+      currentToPage: Math.min(5, snapshot.turns.length),
+      processedPages: 0,
+      totalTargetPages: snapshot.turns.length,
+      totalStoryPages: snapshot.turns.length,
+      batchesDone: 0,
+      totalBatches: Math.max(1, Math.ceil(snapshot.turns.length / 5)),
+      phaseLabel: forceOverwrite
+        ? `Đang làm mới & ghi đè ký ức ${snapshot.turns.length} trang...`
+        : `Đang chuẩn bị đồng bộ ${snapshot.turns.length} trang...`,
+    });
+
+    try {
+      const res = await runMemoryBackfillForOldSave({
+        state: snapshot,
+        forceOverwrite,
+        signal: controller.signal,
+        shouldAbort: () => {
+          const cur = stateRef.current;
+          return (
+            getMemorySessionKey(cur) !== launchSessionKey ||
+            getMemorySessionEpoch(launchSessionKey) !== launchEpoch
+          );
+        },
+        onProgress: (prog) => {
+          if (memoryBackfillAbortRef.current !== controller) return;
+          setMemoryBackfillProgress(prog);
+        },
+        onBatchCommitted: (payload) => {
+          const cur = stateRef.current;
+          if (
+            getMemorySessionKey(cur) !== launchSessionKey ||
+            getMemorySessionEpoch(launchSessionKey) !== launchEpoch
+          ) {
+            return;
+          }
+          const applyPayload = (prevMem: MemoryManagerConfig): MemoryManagerConfig => ({
+            ...prevMem,
+            ...(payload.workingScratchpad
+              ? { workingScratchpad: payload.workingScratchpad }
+              : {}),
+            ...(payload.workingScratchpadByPage
+              ? { workingScratchpadByPage: payload.workingScratchpadByPage }
+              : {}),
+            microSummaries: payload.microSummaries,
+            macroSummaries: payload.macroSummaries,
+            journalLastSummarizedPage: payload.journalLastSummarizedPage,
+            longTermShards: payload.longTermShards,
+            npcDossiers: payload.npcDossiers,
+          });
+          const nextMemForPersist = applyPayload(
+            cur.memory || createDefaultMemoryConfig(),
+          );
+          const compKey = activeStoryCompanionIdRef.current;
+          const nextSnapshotState: ArkState = {
+            ...cur,
+            memory: nextMemForPersist,
+            companionMemories: compKey
+              ? { ...(cur.companionMemories || {}), [compKey]: nextMemForPersist }
+              : cur.companionMemories || {},
+          };
+          stateRef.current = nextSnapshotState;
+          updateMemoryWithCompanionSync(applyPayload);
+          flushPersistNow(nextSnapshotState, 'memory_backfill_batch');
+        },
+        onLog: appendProxyLog,
+      });
+
+      if (res.stoppedEarly) {
+        showBanner(
+          res.batchesProcessed > 0
+            ? `Đã tạm dừng đồng bộ (đã giữ ${res.batchesProcessed} chặng và ${res.shardsAdded} mảnh ký ức vừa lưu).`
+            : 'Đã dừng đồng bộ trang cũ.',
+        );
+      } else if (res.batchesProcessed > 0 || res.shardsAdded > 0) {
+        showBanner(
+          forceOverwrite
+            ? `Đã làm mới & ghi đè hoàn tất ${res.batchesProcessed} chặng (${res.shardsAdded} mảnh ký ức chi tiết).`
+            : `Đã đồng bộ hoàn tất ${res.batchesProcessed} chặng trang cũ (${res.shardsAdded} mảnh ký ức mới).`,
+        );
+      } else {
+        showBanner('Các trang cũ đều đã có dữ liệu ký ức đầy đủ.');
+      }
+    } catch (err) {
+      showBanner(
+        err instanceof Error
+          ? err.message
+          : 'Không thể đồng bộ ký ức từ các trang cũ.',
+        'err',
+      );
+    } finally {
+      if (memoryBackfillAbortRef.current === controller) {
+        memoryBackfillAbortRef.current = null;
+        setMemoryBackfillProgress(null);
+      }
+    }
+  }, [appendProxyLog, flushPersistNow, showBanner, updateMemoryWithCompanionSync]);
 
   const handleCancelStoryImage = useCallback(() => {
     if (imageAbortControllerRef.current) {
@@ -7980,6 +8153,142 @@ export default function App() {
         }
       }
 
+      // Background Working Scratchpad (~150 words, every turn) & Hierarchical Rolling Journal (every 5 pages outside 5-turn window, auto-merging every 25 pages)
+      if (result.ok && finalText && latest.memory?.enabled) {
+        const turnCountAtLaunch = updatedTurnsSnapshot.length;
+        const targetTurnId =
+          updatedTurnsSnapshot[turnCountAtLaunch - 1]?.id || '';
+        const sessionKeyAtLaunch = getMemorySessionKey(postTurnStateSnapshot);
+        const epochAtLaunch = getMemorySessionEpoch(sessionKeyAtLaunch);
+        const isSameSession = () =>
+          getMemorySessionKey(stateRef.current) === sessionKeyAtLaunch;
+        const isBgStale = () => {
+          const cur = stateRef.current;
+          return (
+            getMemorySessionKey(cur) !== sessionKeyAtLaunch ||
+            getMemorySessionEpoch(sessionKeyAtLaunch) !== epochAtLaunch ||
+            cur.turns.length < turnCountAtLaunch ||
+            (Boolean(targetTurnId) &&
+              cur.turns?.[turnCountAtLaunch - 1]?.id !== targetTurnId)
+          );
+        };
+
+        void (async () => {
+          if (isBgStale()) return;
+
+          const padRes = await runWorkingScratchpadUpdate({
+            state: postTurnStateSnapshot,
+            completedTurnCount: turnCountAtLaunch,
+            latestUserText: baseTurn.user || '',
+            latestAssistantText: finalText,
+            shouldAbort: isBgStale,
+            onLog: appendProxyLog,
+          }).catch(() => null);
+
+          if (padRes) {
+            const curState = stateRef.current;
+            const curTurnAtIdx = curState.turns?.[turnCountAtLaunch - 1];
+            if (!isBgStale()) {
+              updateMemoryWithCompanionSync((prev) => ({
+                ...prev,
+                workingScratchpadByPage: {
+                  ...(prev.workingScratchpadByPage || {}),
+                  ...padRes.workingScratchpadByPage,
+                },
+                ...(curState.turns.length === turnCountAtLaunch ||
+                (prev.workingScratchpad?.lastTurnNumber || 0) <=
+                  turnCountAtLaunch
+                  ? { workingScratchpad: padRes.workingScratchpad }
+                  : {}),
+              }));
+            } else if (
+              isSameSession() &&
+              (curState.turns.length < turnCountAtLaunch ||
+                (Boolean(targetTurnId) && curTurnAtIdx?.id !== targetTurnId))
+            ) {
+              rollbackMemoryExtrasCacheToPage(
+                sessionKeyAtLaunch,
+                curState.turns.length,
+              );
+            }
+          }
+
+          if (isBgStale()) return;
+
+          const outsideWindow = Math.max(0, turnCountAtLaunch - 5);
+          const alreadyJournalPage =
+            postTurnStateSnapshot.memory?.journalLastSummarizedPage || 0;
+          if (outsideWindow - alreadyJournalPage >= 5) {
+            const journalRes = await runHierarchicalJournalStep({
+              state: postTurnStateSnapshot,
+              completedTurnCount: turnCountAtLaunch,
+              shouldAbort: isBgStale,
+              onLog: appendProxyLog,
+            }).catch(() => null);
+
+            if (journalRes) {
+              const curState = stateRef.current;
+              const curTurnAtIdx = curState.turns?.[turnCountAtLaunch - 1];
+              if (!isBgStale()) {
+                updateMemoryWithCompanionSync((prev) => ({
+                  ...prev,
+                  microSummaries: journalRes.microSummaries,
+                  macroSummaries: journalRes.macroSummaries,
+                  journalLastSummarizedPage:
+                    journalRes.journalLastSummarizedPage,
+                }));
+              } else if (
+                isSameSession() &&
+                (curState.turns.length < turnCountAtLaunch ||
+                  (Boolean(targetTurnId) && curTurnAtIdx?.id !== targetTurnId))
+              ) {
+                rollbackMemoryExtrasCacheToPage(
+                  sessionKeyAtLaunch,
+                  curState.turns.length,
+                );
+              }
+            }
+          }
+
+          if (isBgStale()) return;
+
+          // Background Long-Term Memory Shards (IndexedDB `longTermMemories`) + Dynamic NPC Dossiers
+          const ragRes = await runLongTermMemoryAndNpcDossierStep({
+            state: postTurnStateSnapshot,
+            completedTurnCount: turnCountAtLaunch,
+            latestUserText: baseTurn.user || '',
+            latestAssistantText: finalText,
+            shouldAbort: isBgStale,
+            onLog: appendProxyLog,
+          }).catch(() => null);
+
+          if (ragRes) {
+            const curState = stateRef.current;
+            const curTurnAtIdx = curState.turns?.[turnCountAtLaunch - 1];
+            if (!isBgStale()) {
+              updateMemoryWithCompanionSync((prev) => ({
+                ...prev,
+                longTermShards: ragRes.longTermShards,
+                npcDossiers: ragRes.npcDossiers,
+              }));
+            } else if (
+              isSameSession() &&
+              (curState.turns.length < turnCountAtLaunch ||
+                (Boolean(targetTurnId) && curTurnAtIdx?.id !== targetTurnId))
+            ) {
+              void deleteLongTermMemoriesFromPage(
+                sessionKeyAtLaunch,
+                curState.turns.length + 1,
+              );
+              rollbackMemoryExtrasCacheToPage(
+                sessionKeyAtLaunch,
+                curState.turns.length,
+              );
+            }
+          }
+        })();
+      }
+
       // Background auto-portrait generation for appearing characters/NPCs (non-blocking)
       if (
         result.ok &&
@@ -8010,6 +8319,7 @@ export default function App() {
   const handleStopGeneration = useCallback(
     (skipSavePartial = false) => {
       streamSessionRef.current += 1;
+      bumpMemorySessionEpoch(getMemorySessionKey(stateRef.current));
       streamAbortedRef.current = true;
       isGeneratingRef.current = false;
       const target = streamTargetRef.current;
@@ -8152,15 +8462,53 @@ export default function App() {
     }
     streamTargetRef.current = null;
 
-    // 2. Read the exact latest turns snapshot from refs (never delayed React closure state)
+    // 2. Read the exact latest turns snapshot from refs & roll back LongTermMemory/Dossiers to page N-1 before Redo
     const safeIdx = clampPageIndex(latestState.currentPage, latestTurns.length);
+    const redoPageNumber = safeIdx + 1;
+    const redoSurvivingPages = Math.max(0, safeIdx);
+    const sessionKeyForRedo = getMemorySessionKey(latestState);
+    handleStopMemoryBackfill();
+    bumpMemorySessionEpoch(sessionKeyForRedo);
+    void deleteLongTermMemoriesFromPage(sessionKeyForRedo, redoPageNumber);
+    rollbackMemoryExtrasCacheToPage(sessionKeyForRedo, redoSurvivingPages);
+    const baseMemForRedo = latestState.memory || createDefaultMemoryConfig();
+    const rolledJournalForRedo = rollbackHierarchicalJournalToPage(
+      baseMemForRedo,
+      redoSurvivingPages,
+    );
+    const rolledMemoryForRedo: MemoryManagerConfig = {
+      ...baseMemForRedo,
+      workingScratchpad: rolledJournalForRedo.workingScratchpad,
+      workingScratchpadByPage: rolledJournalForRedo.workingScratchpadByPage,
+      microSummaries: rolledJournalForRedo.microSummaries,
+      macroSummaries: rolledJournalForRedo.macroSummaries,
+      journalLastSummarizedPage: rolledJournalForRedo.journalLastSummarizedPage,
+      ...(Array.isArray(baseMemForRedo.longTermShards)
+        ? {
+            longTermShards: baseMemForRedo.longTermShards.filter(
+              (s) => s.pageNumber <= redoSurvivingPages,
+            ),
+          }
+        : {}),
+      ...(Array.isArray(baseMemForRedo.npcDossiers)
+        ? {
+            npcDossiers: rollbackNpcDossiersToPage(
+              baseMemForRedo.npcDossiers,
+              redoSurvivingPages,
+            ),
+          }
+        : {}),
+    };
+
     const freshSnapshot: ArkState = {
       ...latestState,
       turns: latestTurns,
+      memory: rolledMemoryForRedo,
       currentPage: safeIdx,
     };
     stateRef.current = freshSnapshot;
     turnsRef.current = latestTurns;
+    setState(freshSnapshot);
     void runModelTurn(safeIdx, freshSnapshot, { forceRestart: true });
   }, [cancelScheduledPersist, cancelScheduledStreamFrame, runModelTurn]);
 
@@ -8249,6 +8597,18 @@ export default function App() {
 
           userNavigatedPageRef.current = true;
           userMutatedBeforeRestoreRef.current = true;
+          const delSessionKey = getMemorySessionKey(nextState);
+          handleStopMemoryBackfill();
+          bumpMemorySessionEpoch(getMemorySessionKey(latest));
+          bumpMemorySessionEpoch(delSessionKey);
+          rollbackMemoryExtrasCacheToPage(
+            delSessionKey,
+            nextState.turns.length,
+          );
+          void deleteLongTermMemoriesFromPage(
+            delSessionKey,
+            nextState.turns.length + 1,
+          );
           stateRef.current = nextState;
           turnsRef.current = nextState.turns;
           setState(nextState);
@@ -8326,6 +8686,12 @@ export default function App() {
         currentPage: 0,
         activeView: 'chat',
       };
+      const blankSessionKey = getMemorySessionKey(nextState);
+      handleStopMemoryBackfill();
+      bumpMemorySessionEpoch(getMemorySessionKey(prev));
+      bumpMemorySessionEpoch(blankSessionKey);
+      rollbackMemoryExtrasCacheToPage(blankSessionKey, 0);
+      void replaceSessionLongTermMemories(blankSessionKey, []);
       stateRef.current = nextState;
       setState(nextState);
       flushPersistNow(nextState, 'new_session');
@@ -9064,6 +9430,15 @@ export default function App() {
       };
 
       userMutatedBeforeRestoreRef.current = true;
+      const worldSessionKey = getMemorySessionKey(nextState);
+      handleStopMemoryBackfill();
+      bumpMemorySessionEpoch(getMemorySessionKey(prev));
+      bumpMemorySessionEpoch(worldSessionKey);
+      rollbackMemoryExtrasCacheToPage(
+        worldSessionKey,
+        nextState.turns.length,
+      );
+      void replaceSessionLongTermMemories(worldSessionKey, []);
       stateRef.current = nextState;
       setState(nextState);
       flushPersistNow(nextState, 'start_world');
@@ -10511,6 +10886,28 @@ export default function App() {
       }
       activeStoryCompanionIdRef.current = importedActiveStoryCompanionId;
       userMutatedBeforeRestoreRef.current = true;
+      const importedSessionKey = getMemorySessionKey(preparedImported);
+      handleStopMemoryBackfill();
+      bumpMemorySessionEpoch(getMemorySessionKey(prev));
+      bumpMemorySessionEpoch(importedSessionKey);
+      const importedShards = preparedImported.memory?.longTermShards || [];
+      const importedDossiers = preparedImported.memory?.npcDossiers || [];
+      writeMemoryExtrasCache(
+        importedSessionKey,
+        {
+          workingScratchpad: preparedImported.memory?.workingScratchpad,
+          workingScratchpadByPage:
+            preparedImported.memory?.workingScratchpadByPage,
+          microSummaries: preparedImported.memory?.microSummaries,
+          macroSummaries: preparedImported.memory?.macroSummaries,
+          journalLastSummarizedPage:
+            preparedImported.memory?.journalLastSummarizedPage,
+          longTermShards: importedShards,
+          npcDossiers: importedDossiers,
+        },
+        { replaceJournal: true },
+      );
+      void replaceSessionLongTermMemories(importedSessionKey, importedShards);
       sanitizedActiveSessionSigRef.current =
         computeActiveSessionSig(preparedImported);
       stateRef.current = preparedImported;
@@ -10579,7 +10976,11 @@ export default function App() {
 
   const handleSaveCurrentToSlot = useCallback(() => {
     const cur = stateRef.current;
-    const baseMem = cur.memory || createDefaultMemoryConfig();
+    const sessionKey = getMemorySessionKey(cur);
+    const baseMem = mergeMemoryWithExtrasCache(
+      cur.memory || createDefaultMemoryConfig(),
+      sessionKey,
+    );
     const compactedMemory = compactLongTermMemory({
       ...baseMem,
       ...(baseMem.cultivation
@@ -10638,7 +11039,30 @@ export default function App() {
           : null;
       const rawTurns = target ? target.turns : cur.turns;
       const hydratedTurns = await hydrateTurnsMediaForExport(rawTurns);
-      const rawMem = target?.memory || cur.memory || createDefaultMemoryConfig();
+      const exportSessionKey = getMemorySessionKey(cur);
+      let rawMem = target?.memory
+        ? target.memory
+        : mergeMemoryWithExtrasCache(
+            cur.memory || createDefaultMemoryConfig(),
+            exportSessionKey,
+          );
+      if (!target) {
+        const idbShards = await getLongTermMemoriesBySession(
+          exportSessionKey,
+        ).catch(() => []);
+        if (idbShards.length > 0) {
+          rawMem = {
+            ...rawMem,
+            longTermShards: stripVectorsFromLongTermShards(
+              mergeLongTermShardsWithFallback(
+                idbShards,
+                rawMem.longTermShards || [],
+                exportSessionKey,
+              ),
+            ),
+          };
+        }
+      }
       const compactedMemory = compactLongTermMemory({
         ...rawMem,
         ...(rawMem.cultivation
@@ -10735,7 +11159,26 @@ export default function App() {
       try {
         const cur = stateRef.current;
         const hydratedTurns = await hydrateTurnsMediaForExport(cur.turns);
-        const baseMem = cur.memory || createDefaultMemoryConfig();
+        const backupSessionKey = getMemorySessionKey(cur);
+        let baseMem = mergeMemoryWithExtrasCache(
+          cur.memory || createDefaultMemoryConfig(),
+          backupSessionKey,
+        );
+        const idbShards = await getLongTermMemoriesBySession(
+          backupSessionKey,
+        ).catch(() => []);
+        if (idbShards.length > 0) {
+          baseMem = {
+            ...baseMem,
+            longTermShards: stripVectorsFromLongTermShards(
+              mergeLongTermShardsWithFallback(
+                idbShards,
+                baseMem.longTermShards || [],
+                backupSessionKey,
+              ),
+            ),
+          };
+        }
         const compactedMemory = compactLongTermMemory({
           ...baseMem,
           ...(baseMem.cultivation
@@ -12151,6 +12594,20 @@ export default function App() {
 
       userNavigatedPageRef.current = true;
       userMutatedBeforeRestoreRef.current = true;
+      const truncSessionKey = getMemorySessionKey(nextState);
+      handleStopMemoryBackfill();
+      bumpMemorySessionEpoch(getMemorySessionKey(latest));
+      bumpMemorySessionEpoch(truncSessionKey);
+      if (removedCount > 0) {
+        rollbackMemoryExtrasCacheToPage(
+          truncSessionKey,
+          nextState.turns.length,
+        );
+        void deleteLongTermMemoriesFromPage(
+          truncSessionKey,
+          nextState.turns.length + 1,
+        );
+      }
       stateRef.current = nextState;
       turnsRef.current = nextState.turns;
       setState(nextState);
@@ -12586,6 +13043,9 @@ export default function App() {
                   onUpdateShowbizPhone={handleUpdateShowbizPhone}
                   onUpdateShowbizPhoneAiConfig={handleUpdateShowbizPhoneAiConfig}
                   onApplyRootState={handleApplyFixAssistantRootState}
+                  memoryBackfillProgress={memoryBackfillProgress}
+                  onStartMemoryBackfill={handleStartMemoryBackfill}
+                  onStopMemoryBackfill={handleStopMemoryBackfill}
                 />
             )}
 
@@ -13359,6 +13819,44 @@ export default function App() {
                   clearAllComposerDrafts();
                   const preparedSlotState =
                     await prepareRestoredStateForInstantRender(nextState);
+                  const slotSessionKey = getMemorySessionKey(preparedSlotState);
+                  handleStopMemoryBackfill();
+                  bumpMemorySessionEpoch(getMemorySessionKey(prev));
+                  bumpMemorySessionEpoch(slotSessionKey);
+                  const slotShards =
+                    preparedSlotState.memory?.longTermShards || [];
+                  const slotDossiers =
+                    preparedSlotState.memory?.npcDossiers || [];
+                  rollbackMemoryExtrasCacheToPage(slotSessionKey, 0);
+                  if (
+                    slotShards.length > 0 ||
+                    slotDossiers.length > 0 ||
+                    preparedSlotState.memory?.microSummaries?.length ||
+                    preparedSlotState.memory?.macroSummaries?.length
+                  ) {
+                    writeMemoryExtrasCache(
+                      slotSessionKey,
+                      {
+                        workingScratchpad:
+                          preparedSlotState.memory?.workingScratchpad,
+                        workingScratchpadByPage:
+                          preparedSlotState.memory?.workingScratchpadByPage,
+                        microSummaries:
+                          preparedSlotState.memory?.microSummaries,
+                        macroSummaries:
+                          preparedSlotState.memory?.macroSummaries,
+                        journalLastSummarizedPage:
+                          preparedSlotState.memory?.journalLastSummarizedPage,
+                        longTermShards: slotShards,
+                        npcDossiers: slotDossiers,
+                      },
+                      { replaceJournal: true },
+                    );
+                  }
+                  void replaceSessionLongTermMemories(
+                    slotSessionKey,
+                    slotShards,
+                  );
                   sanitizedActiveSessionSigRef.current =
                     computeActiveSessionSig(preparedSlotState);
                   stateRef.current = preparedSlotState;
@@ -13453,6 +13951,17 @@ export default function App() {
                     };
                   }
 
+                  if (isDeletingActiveSession) {
+                    const delSlotSessionKey = getMemorySessionKey(cur);
+                    handleStopMemoryBackfill();
+                    bumpMemorySessionEpoch(delSlotSessionKey);
+                    bumpMemorySessionEpoch(getMemorySessionKey(nextState));
+                    rollbackMemoryExtrasCacheToPage(
+                      delSlotSessionKey,
+                      0,
+                    );
+                    void replaceSessionLongTermMemories(delSlotSessionKey, []);
+                  }
                   stateRef.current = nextState;
                   lastPersistedFieldsRef.current = extractPersistWatchFields(nextState);
                   setState(nextState);

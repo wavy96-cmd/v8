@@ -1,11 +1,13 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import {
   AlertTriangle,
   Anchor,
   Archive,
+  ArrowLeft,
   Award,
   Backpack,
+  BookOpen,
   Briefcase,
   Building2,
   Camera,
@@ -13,6 +15,7 @@ import {
   ChevronDown,
   Coins,
   Compass,
+  Edit3,
   Flame,
   Gem,
   Heart,
@@ -21,12 +24,16 @@ import {
   MapPin,
   Megaphone,
   PawPrint,
+  RefreshCw,
+  Save,
   ScrollText,
+  Search,
   Send,
   Shield,
   Shirt,
   Skull,
   Sparkles,
+  Square,
   Swords,
   Target,
   Trash2,
@@ -43,7 +50,13 @@ import type {
   CharacterStateSnapshot,
   CompanionNpc,
   DouluoEraId,
+  DynamicNpcDossier,
+  LongTermMemoryShard,
+  LongTermShardImportance,
+  MacroJournalEntry,
   MemoryEntry,
+  MemoryManagerConfig,
+  MicroJournalEntry,
   MvuEquipmentLoadout,
   MvuEquipmentSlotKey,
   MvuEquippedItem,
@@ -58,8 +71,29 @@ import type {
   PokemonStarterProfile,
   ShowbizPhoneState,
   Turn,
+  WorkingScratchpadState,
   WorldLorebookEntry,
 } from '../types/ark';
+import {
+  computeJournalLastSummarizedPage,
+  computeMemoryBackfillPlan,
+  deleteLongTermMemoryShardById,
+  getLongTermMemoriesBySession,
+  hasWorkingScratchpadContent,
+  mergeLongTermShardsWithFallback,
+  mergeMemoryWithExtrasCache,
+  normalizeHierarchicalJournalState,
+  normalizeMemoryTextKey,
+  sanitizeDynamicNpcDossierList,
+  sanitizeLongTermMemoryShard,
+  sanitizeMacroJournalList,
+  sanitizeMicroJournalList,
+  sanitizeWorkingScratchpad,
+  stripVectorsFromLongTermShards,
+  upsertLongTermMemoryShards,
+  writeMemoryExtrasCache,
+} from '../utils/longTermMemory';
+import type { MemoryBackfillProgress } from '../utils/api';
 import {
   extractMartialFragmentBaseKey,
   getMvuAffinityMeta,
@@ -159,6 +193,8 @@ interface MvuPanelModalProps {
   companionNpcs?: CompanionNpc[];
   characterStates?: CharacterStateSnapshot[];
   memoryEntries?: MemoryEntry[];
+  memoryConfig?: MemoryManagerConfig;
+  memorySessionKey?: string;
   turns?: Turn[];
   currentPageIndex: number;
   sourcePageIndex: number | null;
@@ -166,6 +202,12 @@ interface MvuPanelModalProps {
   onInjectAction: (actionText: string) => void;
   onUpdateSnapshot?: (nextSnapshot: MvuSnapshot, notice?: string) => void;
   onUpdatePortrait?: (nextPortrait: string | null) => void;
+  onUpdateMemory?: (
+    updater: (prev: MemoryManagerConfig) => MemoryManagerConfig,
+  ) => void;
+  memoryBackfillProgress?: MemoryBackfillProgress | null;
+  onStartMemoryBackfill?: (options?: { forceOverwrite?: boolean }) => void;
+  onStopMemoryBackfill?: () => void;
 }
 
 interface QuickActionDef {
@@ -1062,6 +1104,8 @@ export function MvuPanelModal({
   companionNpcs,
   characterStates,
   memoryEntries,
+  memoryConfig,
+  memorySessionKey,
   turns,
   currentPageIndex,
   sourcePageIndex,
@@ -1069,6 +1113,10 @@ export function MvuPanelModal({
   onInjectAction,
   onUpdateSnapshot,
   onUpdatePortrait,
+  onUpdateMemory,
+  memoryBackfillProgress = null,
+  onStartMemoryBackfill,
+  onStopMemoryBackfill,
 }: MvuPanelModalProps) {
   const [activeTab, setActiveTab] = useState<MvuTabId>('destiny');
   const [expandedKey, setExpandedKey] = useState<string | null>(null);
@@ -1081,6 +1129,97 @@ export function MvuPanelModal({
   >(null);
   const [showDeceased, setShowDeceased] = useState(false);
   const [portraitPickerOpen, setPortraitPickerOpen] = useState(false);
+  const [journalOpen, setJournalOpen] = useState(false);
+  const [editingPad, setEditingPad] = useState(false);
+  const [padGoalDraft, setPadGoalDraft] = useState('');
+  const [padNpcsDraft, setPadNpcsDraft] = useState('');
+  const [padItemsDraft, setPadItemsDraft] = useState('');
+  const [padPromisesDraft, setPadPromisesDraft] = useState('');
+  const [editingMacroId, setEditingMacroId] = useState<string | null>(null);
+  const [macroTitleDraft, setMacroTitleDraft] = useState('');
+  const [macroSummaryDraft, setMacroSummaryDraft] = useState('');
+  const [editingMicroId, setEditingMicroId] = useState<string | null>(null);
+  const [microBulletsDraft, setMicroBulletsDraft] = useState('');
+  const [journalSearchQuery, setJournalSearchQuery] = useState('');
+  const [journalSectionTab, setJournalSectionTab] = useState<
+    'all' | 'journal' | 'shards' | 'npcs'
+  >('all');
+  const [idbShards, setIdbShards] = useState<LongTermMemoryShard[]>([]);
+  const [editingShardId, setEditingShardId] = useState<string | null>(null);
+  const [shardContentDraft, setShardContentDraft] = useState('');
+  const [shardLocationDraft, setShardLocationDraft] = useState('');
+  const [shardNpcsDraft, setShardNpcsDraft] = useState('');
+  const [shardKeywordsDraft, setShardKeywordsDraft] = useState('');
+  const [shardImportanceDraft, setShardImportanceDraft] =
+    useState<LongTermShardImportance>(3);
+  const [editingDossierId, setEditingDossierId] = useState<string | null>(null);
+  const [dossierImpressionDraft, setDossierImpressionDraft] = useState('');
+  const [dossierGoalDraft, setDossierGoalDraft] = useState('');
+  const [dossierResourcesDraft, setDossierResourcesDraft] = useState('');
+  const [dossierLocationDraft, setDossierLocationDraft] = useState('');
+
+  const effectiveMemory = useMemo(() => {
+    if (!memoryConfig) return null;
+    return mergeMemoryWithExtrasCache(memoryConfig, memorySessionKey);
+  }, [memoryConfig, memorySessionKey, open, journalOpen]);
+
+  const journalSnapshot = useMemo(
+    () => normalizeHierarchicalJournalState(effectiveMemory),
+    [effectiveMemory],
+  );
+  const mergedLongTermShards = useMemo(() => {
+    const stateShards = effectiveMemory?.longTermShards || [];
+    return mergeLongTermShardsWithFallback(
+      idbShards,
+      stateShards,
+      memorySessionKey || '',
+    ).sort((a, b) => b.pageNumber - a.pageNumber || (b.updatedAt || 0) - (a.updatedAt || 0));
+  }, [idbShards, effectiveMemory?.longTermShards, memorySessionKey]);
+  const dynamicNpcDossiers = useMemo(
+    () => sanitizeDynamicNpcDossierList(effectiveMemory?.npcDossiers || []),
+    [effectiveMemory?.npcDossiers],
+  );
+  const journalBadgeCount =
+    journalSnapshot.macroSummaries.length +
+    journalSnapshot.microSummaries.length +
+    mergedLongTermShards.length;
+  const backfillPlan = useMemo(
+    () =>
+      computeMemoryBackfillPlan({
+        totalPages: turns?.length || 0,
+        memory: effectiveMemory,
+        shards: mergedLongTermShards,
+      }),
+    [turns?.length, effectiveMemory, mergedLongTermShards],
+  );
+
+  useEffect(() => {
+    if (!open || !journalOpen || !memorySessionKey) return;
+    let cancelled = false;
+    void getLongTermMemoriesBySession(memorySessionKey)
+      .then((rows) => {
+        if (!cancelled) setIdbShards(rows);
+      })
+      .catch(() => {
+        if (!cancelled) setIdbShards([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [open, journalOpen, memorySessionKey, memoryBackfillProgress?.batchesDone]);
+
+  useEffect(() => {
+    if (!open) {
+      setJournalOpen(false);
+      setEditingPad(false);
+      setEditingMacroId(null);
+      setEditingMicroId(null);
+      setEditingShardId(null);
+      setEditingDossierId(null);
+      setJournalSearchQuery('');
+      setJournalSectionTab('all');
+    }
+  }, [open]);
 
   const effectivePortrait = useMemo(
     () => resolveEffectiveMvuPortrait(snapshot?.portraitImage, mcAvatarData),
@@ -1109,11 +1248,17 @@ export function MvuPanelModal({
   useEffect(() => {
     if (!open) return;
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
+      if (e.key === 'Escape') {
+        if (journalOpen) {
+          setJournalOpen(false);
+        } else {
+          onClose();
+        }
+      }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [open, onClose]);
+  }, [open, journalOpen, onClose]);
 
   useEffect(() => {
     setExpandedKey(null);
@@ -1299,6 +1444,1298 @@ export function MvuPanelModal({
   ]);
 
   if (!open) return null;
+
+  const commitJournalMemoryPatch = (
+    patcher: (
+      curr: ReturnType<typeof normalizeHierarchicalJournalState>,
+    ) => Partial<{
+      workingScratchpad: WorkingScratchpadState;
+      workingScratchpadByPage: Record<number, WorkingScratchpadState>;
+      microSummaries: MicroJournalEntry[];
+      macroSummaries: MacroJournalEntry[];
+      journalLastSummarizedPage: number;
+    }>,
+  ) => {
+    if (!onUpdateMemory || !effectiveMemory) return;
+    const baseMerged = mergeMemoryWithExtrasCache(
+      effectiveMemory,
+      memorySessionKey,
+    );
+    const currNorm = normalizeHierarchicalJournalState(baseMerged);
+    const patch = patcher(currNorm);
+    const nextNorm = normalizeHierarchicalJournalState({
+      ...currNorm,
+      ...patch,
+    });
+    onUpdateMemory((prev) => ({
+      ...prev,
+      workingScratchpad: nextNorm.workingScratchpad,
+      workingScratchpadByPage: nextNorm.workingScratchpadByPage,
+      microSummaries: nextNorm.microSummaries,
+      macroSummaries: nextNorm.macroSummaries,
+      journalLastSummarizedPage: nextNorm.journalLastSummarizedPage,
+    }));
+    if (memorySessionKey) {
+      writeMemoryExtrasCache(
+        memorySessionKey,
+        {
+          workingScratchpad: nextNorm.workingScratchpad,
+          workingScratchpadByPage: nextNorm.workingScratchpadByPage,
+          microSummaries: nextNorm.microSummaries,
+          macroSummaries: nextNorm.macroSummaries,
+          journalLastSummarizedPage: nextNorm.journalLastSummarizedPage,
+        },
+        { replaceJournal: true },
+      );
+    }
+  };
+
+  const startEditScratchpad = () => {
+    const pad = journalSnapshot.workingScratchpad;
+    setPadGoalDraft(pad.immediateGoal || '');
+    setPadNpcsDraft((pad.presentNpcs || []).join(', '));
+    setPadItemsDraft((pad.activeItems || []).join('\n'));
+    setPadPromisesDraft((pad.activePromises || []).join('\n'));
+    setEditingPad(true);
+  };
+
+  const handleSaveScratchpad = () => {
+    const turnNum =
+      journalSnapshot.workingScratchpad.lastTurnNumber ||
+      (turns ? turns.length : 0);
+    const nextPad = sanitizeWorkingScratchpad({
+      immediateGoal: padGoalDraft.trim(),
+      presentNpcs: padNpcsDraft
+        .split(/[,;\n]+/)
+        .map((s) => s.trim())
+        .filter(Boolean),
+      activeItems: padItemsDraft
+        .split('\n')
+        .map((s) => s.replace(/^[-•*]\s*/, '').trim())
+        .filter(Boolean),
+      activePromises: padPromisesDraft
+        .split('\n')
+        .map((s) => s.replace(/^[-•*]\s*/, '').trim())
+        .filter(Boolean),
+      lastTurnNumber: turnNum,
+      updatedAt: Date.now(),
+    });
+    commitJournalMemoryPatch((curr) => ({
+      workingScratchpad: nextPad,
+      workingScratchpadByPage:
+        turnNum > 0
+          ? { ...curr.workingScratchpadByPage, [turnNum]: nextPad }
+          : curr.workingScratchpadByPage,
+    }));
+    setEditingPad(false);
+  };
+
+  const handleStartEditMacro = (macro: MacroJournalEntry) => {
+    setEditingMacroId(macro.id);
+    setMacroTitleDraft(macro.title);
+    setMacroSummaryDraft(macro.summary);
+  };
+
+  const handleSaveMacro = (macroId: string) => {
+    commitJournalMemoryPatch((curr) => ({
+      macroSummaries: sanitizeMacroJournalList(
+        curr.macroSummaries.map((m) =>
+          m.id === macroId
+            ? {
+                ...m,
+                title: macroTitleDraft.trim() || m.title,
+                summary: macroSummaryDraft.trim() || m.summary,
+              }
+            : m,
+        ),
+      ),
+    }));
+    setEditingMacroId(null);
+  };
+
+  const handleDeleteMacro = (macroId: string) => {
+    commitJournalMemoryPatch((curr) => {
+      const nextMacros = sanitizeMacroJournalList(
+        curr.macroSummaries.filter((m) => m.id !== macroId),
+      );
+      return {
+        macroSummaries: nextMacros,
+        journalLastSummarizedPage: computeJournalLastSummarizedPage(
+          nextMacros,
+          curr.microSummaries,
+        ),
+      };
+    });
+    if (editingMacroId === macroId) setEditingMacroId(null);
+  };
+
+  const handleStartEditMicro = (micro: MicroJournalEntry) => {
+    setEditingMicroId(micro.id);
+    setMicroBulletsDraft(micro.bullets.join('\n'));
+  };
+
+  const handleSaveMicro = (microId: string) => {
+    const nextBullets = microBulletsDraft
+      .split('\n')
+      .map((s) => s.replace(/^[-•*]\s*/, '').trim())
+      .filter(Boolean)
+      .slice(0, 5);
+    if (nextBullets.length === 0) return;
+    commitJournalMemoryPatch((curr) => ({
+      microSummaries: sanitizeMicroJournalList(
+        curr.microSummaries.map((mi) =>
+          mi.id === microId ? { ...mi, bullets: nextBullets } : mi,
+        ),
+      ),
+    }));
+    setEditingMicroId(null);
+  };
+
+  const handleDeleteMicro = (microId: string) => {
+    commitJournalMemoryPatch((curr) => {
+      const nextMicros = sanitizeMicroJournalList(
+        curr.microSummaries.filter((mi) => mi.id !== microId),
+      );
+      return {
+        microSummaries: nextMicros,
+        journalLastSummarizedPage: computeJournalLastSummarizedPage(
+          curr.macroSummaries,
+          nextMicros,
+        ),
+      };
+    });
+    if (editingMicroId === microId) setEditingMicroId(null);
+  };
+
+  const handleStartEditShard = (shard: LongTermMemoryShard) => {
+    setEditingShardId(shard.id);
+    setShardContentDraft(shard.content);
+    setShardLocationDraft(shard.location || '');
+    setShardNpcsDraft((shard.npcs || []).join(', '));
+    setShardKeywordsDraft((shard.keywords || []).join(', '));
+    setShardImportanceDraft(shard.importance || 3);
+  };
+
+  const handleSaveShard = (shard: LongTermMemoryShard) => {
+    const updated = sanitizeLongTermMemoryShard(
+      {
+        ...shard,
+        content: shardContentDraft.trim() || shard.content,
+        location: shardLocationDraft.trim() || undefined,
+        npcs: shardNpcsDraft
+          .split(/[,;\n]+/)
+          .map((s) => s.trim())
+          .filter(Boolean),
+        keywords: shardKeywordsDraft
+          .split(/[,;\n]+/)
+          .map((s) => s.trim())
+          .filter(Boolean),
+        importance: shardImportanceDraft,
+        updatedAt: Date.now(),
+      },
+      memorySessionKey || shard.sessionId,
+    );
+    if (!updated) return;
+    void upsertLongTermMemoryShards([updated]);
+    const nextList = mergedLongTermShards.map((item) =>
+      item.id === updated.id ? updated : item,
+    );
+    setIdbShards(nextList);
+    const compactList = stripVectorsFromLongTermShards(nextList);
+    if (onUpdateMemory) {
+      onUpdateMemory((prev) => ({ ...prev, longTermShards: compactList }));
+    }
+    if (memorySessionKey) {
+      writeMemoryExtrasCache(
+        memorySessionKey,
+        { longTermShards: compactList },
+        { replaceJournal: true },
+      );
+    }
+    setEditingShardId(null);
+  };
+
+  const handleDeleteShard = (shardId: string) => {
+    void deleteLongTermMemoryShardById(shardId);
+    const nextList = mergedLongTermShards.filter((s) => s.id !== shardId);
+    setIdbShards(nextList);
+    const compactList = stripVectorsFromLongTermShards(nextList);
+    if (onUpdateMemory) {
+      onUpdateMemory((prev) => ({ ...prev, longTermShards: compactList }));
+    }
+    if (memorySessionKey) {
+      writeMemoryExtrasCache(
+        memorySessionKey,
+        { longTermShards: compactList },
+        { replaceJournal: true },
+      );
+    }
+    if (editingShardId === shardId) setEditingShardId(null);
+  };
+
+  const handleStartEditDossier = (dossier: DynamicNpcDossier) => {
+    setEditingDossierId(dossier.id);
+    setDossierImpressionDraft(dossier.latestImpression || '');
+    setDossierGoalDraft(dossier.activeGoalOrSecret || '');
+    setDossierResourcesDraft(dossier.resources || '');
+    setDossierLocationDraft(dossier.location || '');
+  };
+
+  const handleSaveDossier = (dossierId: string) => {
+    const cleanResources = dossierResourcesDraft.trim();
+    const cleanLocation = dossierLocationDraft.trim();
+    const nextDossiers = sanitizeDynamicNpcDossierList(
+      dynamicNpcDossiers.map((d) =>
+        d.id === dossierId
+          ? {
+              ...d,
+              latestImpression: dossierImpressionDraft.trim(),
+              activeGoalOrSecret: dossierGoalDraft.trim(),
+              resources: cleanResources || undefined,
+              location: cleanLocation || undefined,
+              updatedAt: Date.now(),
+            }
+          : d,
+      ),
+    );
+    if (onUpdateMemory) {
+      onUpdateMemory((prev) => ({ ...prev, npcDossiers: nextDossiers }));
+    }
+    if (memorySessionKey) {
+      writeMemoryExtrasCache(
+        memorySessionKey,
+        { npcDossiers: nextDossiers },
+        { replaceJournal: true },
+      );
+    }
+    setEditingDossierId(null);
+  };
+
+  const handleDeleteDossier = (dossierId: string) => {
+    const nextDossiers = dynamicNpcDossiers.filter((d) => d.id !== dossierId);
+    if (onUpdateMemory) {
+      onUpdateMemory((prev) => ({ ...prev, npcDossiers: nextDossiers }));
+    }
+    if (memorySessionKey) {
+      writeMemoryExtrasCache(
+        memorySessionKey,
+        { npcDossiers: nextDossiers },
+        { replaceJournal: true },
+      );
+    }
+    if (editingDossierId === dossierId) setEditingDossierId(null);
+  };
+
+  if (journalOpen) {
+    const pad = journalSnapshot.workingScratchpad;
+    const padHasData = hasWorkingScratchpadContent(pad);
+    const canEdit = Boolean(onUpdateMemory && effectiveMemory);
+    const normSearch = normalizeMemoryTextKey(journalSearchQuery);
+    const matchesSearch = (...parts: Array<string | number | undefined>) => {
+      if (!normSearch) return true;
+      const hay = normalizeMemoryTextKey(parts.filter(Boolean).join(' '));
+      return hay.includes(normSearch);
+    };
+    const filteredMacros = journalSnapshot.macroSummaries.filter((m) =>
+      matchesSearch(m.title, m.summary, m.chapterIndex, m.fromPage, m.toPage),
+    );
+    const filteredMicros = journalSnapshot.microSummaries.filter((mi) =>
+      matchesSearch(mi.fromPage, mi.toPage, ...mi.bullets),
+    );
+    const filteredShards = mergedLongTermShards.filter((s) =>
+      matchesSearch(
+        `trang ${s.pageNumber}`,
+        `tr ${s.pageNumber}`,
+        s.content,
+        s.location,
+        ...(s.npcs || []),
+        ...(s.keywords || []),
+      ),
+    );
+    const filteredDossiers = dynamicNpcDossiers.filter((d) =>
+      matchesSearch(
+        d.name,
+        d.location,
+        d.latestImpression,
+        d.activeGoalOrSecret,
+        d.resources,
+        `trang ${d.lastSeenPage}`,
+      ),
+    );
+    const showJournalSections =
+      journalSectionTab === 'all' || journalSectionTab === 'journal';
+    const showShardsSection =
+      journalSectionTab === 'all' || journalSectionTab === 'shards';
+    const showNpcsSection =
+      journalSectionTab === 'all' || journalSectionTab === 'npcs';
+
+    return createPortal(
+      <div
+        className="fixed inset-0 z-[98] flex items-end justify-center bg-black/82 sm:items-center sm:p-4"
+        role="dialog"
+        aria-modal="true"
+        aria-label="Sổ Nhật Ký Hành Trình và Kho Ký Ức"
+        onClick={() => setJournalOpen(false)}
+      >
+        <div
+          className="flex max-h-[90dvh] w-full max-w-2xl flex-col overflow-hidden rounded-t-3xl border-t border-white/12 bg-[#0d111a] text-slate-100 shadow-2xl sm:rounded-2xl sm:border"
+          onClick={(e) => e.stopPropagation()}
+        >
+          <div className="flex justify-center pt-2.5 pb-1 sm:hidden">
+            <div className="h-1 w-10 rounded-full bg-white/20" />
+          </div>
+
+          <div className="flex items-center justify-between gap-2 border-b border-white/10 bg-[#121826] px-4 py-3 sm:px-5">
+            <div className="flex min-w-0 items-center gap-2.5">
+              <button
+                type="button"
+                onClick={() => setJournalOpen(false)}
+                className="inline-flex shrink-0 items-center gap-1.5 rounded-xl border border-white/12 bg-white/[0.05] px-2.5 py-1.5 text-xs font-semibold text-slate-200 transition-colors hover:bg-white/[0.12] hover:text-white"
+              >
+                <ArrowLeft className="h-3.5 w-3.5" />
+                <span>Quay lại MVU</span>
+              </button>
+              <div className="min-w-0">
+                <h2 className="truncate text-sm font-bold text-white">
+                  Sổ Nhật Ký &amp; Kho Ký Ức
+                </h2>
+                <p className="truncate text-[11px] text-amber-300/90 tabular-nums">
+                  {journalSnapshot.macroSummaries.length} Chương ·{' '}
+                  {mergedLongTermShards.length} Ký ức ·{' '}
+                  {dynamicNpcDossiers.length} NPC
+                </p>
+              </div>
+            </div>
+
+            <div className="flex shrink-0 items-center gap-1.5">
+              {memoryBackfillProgress?.running ? (
+                <button
+                  type="button"
+                  onClick={() => onStopMemoryBackfill?.()}
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-rose-400/35 bg-rose-500/15 px-2.5 py-1.5 text-xs font-semibold text-rose-200 transition-colors hover:bg-rose-500/25"
+                >
+                  <Square className="h-3 w-3 fill-current" />
+                  <span>Dừng</span>
+                </button>
+              ) : (turns?.length || 0) > 1 && onStartMemoryBackfill ? (
+                <div className="flex items-center gap-1.5">
+                  {backfillPlan.hasPending ? (
+                    <>
+                      <button
+                        type="button"
+                        disabled={isLiveStream}
+                        onClick={() => onStartMemoryBackfill({ forceOverwrite: false })}
+                        title="Trích xuất nhật ký, ký ức dài hạn và hồ sơ NPC cho các trang chưa đồng bộ"
+                        className="inline-flex items-center gap-1.5 rounded-xl border border-amber-400/35 bg-amber-400/15 px-2.5 py-1.5 text-xs font-semibold text-amber-200 transition-colors hover:bg-amber-400/25 disabled:cursor-not-allowed disabled:opacity-45"
+                      >
+                        <RefreshCw className="h-3.5 w-3.5" />
+                        <span className="hidden sm:inline">Đồng bộ trang cũ</span>
+                        <span className="sm:hidden">Đồng bộ</span>
+                      </button>
+                      {(mergedLongTermShards.length > 0 ||
+                        dynamicNpcDossiers.length > 0 ||
+                        journalSnapshot.microSummaries.length > 0 ||
+                        journalSnapshot.macroSummaries.length > 0) && (
+                        <button
+                          type="button"
+                          disabled={isLiveStream}
+                          onClick={() => onStartMemoryBackfill({ forceOverwrite: true })}
+                          title="Ghi đè và tái trích xuất lại toàn bộ ký ức, tài sản và vị trí địa lý NPC cho mọi trang cũ"
+                          className="inline-flex items-center gap-1 rounded-xl border border-cyan-400/30 bg-cyan-500/12 px-2 py-1.5 text-[11px] font-semibold text-cyan-200 transition-colors hover:bg-cyan-500/22 disabled:cursor-not-allowed disabled:opacity-45"
+                        >
+                          <span className="hidden sm:inline">Đồng bộ lại</span>
+                          <span className="sm:hidden">Ghi đè</span>
+                        </button>
+                      )}
+                    </>
+                  ) : (
+                    <button
+                      type="button"
+                      disabled={isLiveStream}
+                      onClick={() => onStartMemoryBackfill({ forceOverwrite: true })}
+                      title="Ghi đè và tái trích xuất lại toàn bộ ký ức, tài sản và vị trí địa lý NPC cho mọi trang cũ"
+                      className="inline-flex items-center gap-1.5 rounded-xl border border-amber-400/35 bg-amber-400/15 px-2.5 py-1.5 text-xs font-semibold text-amber-200 transition-colors hover:bg-amber-400/25 disabled:cursor-not-allowed disabled:opacity-45"
+                    >
+                      <RefreshCw className="h-3.5 w-3.5" />
+                      <span className="hidden sm:inline">Đồng bộ lại</span>
+                      <span className="sm:hidden">Đồng bộ lại</span>
+                    </button>
+                  )}
+                </div>
+              ) : null}
+              <button
+                type="button"
+                onClick={onClose}
+                aria-label="Đóng bảng MVU"
+                className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl text-slate-400 transition-colors hover:bg-white/[0.08] hover:text-white"
+              >
+                <X className="h-4.5 w-4.5" />
+              </button>
+            </div>
+          </div>
+
+          {memoryBackfillProgress?.running && (
+            <div className="border-b border-amber-400/20 bg-amber-500/[0.08] px-4 py-2 sm:px-5">
+              <div className="mb-1 flex items-center justify-between gap-2 text-[11px]">
+                <span className="flex min-w-0 items-center gap-1.5 truncate font-medium text-amber-200">
+                  <RefreshCw className="h-3 w-3 shrink-0 animate-spin text-amber-300" />
+                  <span className="truncate">
+                    {memoryBackfillProgress.phaseLabel ||
+                      `Đang đồng bộ Tr. ${memoryBackfillProgress.currentFromPage}–${memoryBackfillProgress.currentToPage} / ${memoryBackfillProgress.totalStoryPages}...`}
+                  </span>
+                </span>
+                <span className="shrink-0 font-semibold text-amber-300 tabular-nums">
+                  {memoryBackfillProgress.totalBatches > 0
+                    ? `${Math.min(memoryBackfillProgress.batchesDone, memoryBackfillProgress.totalBatches)}/${memoryBackfillProgress.totalBatches} lô`
+                    : `${Math.min(
+                        100,
+                        Math.round(
+                          (memoryBackfillProgress.processedPages /
+                            Math.max(1, memoryBackfillProgress.totalTargetPages)) *
+                            100,
+                        ),
+                      )}%`}
+                </span>
+              </div>
+              <div className="h-1.5 w-full overflow-hidden rounded-full bg-black/40">
+                <div
+                  className="h-full rounded-full bg-amber-400 transition-all duration-300"
+                  style={{
+                    width: `${Math.max(
+                      6,
+                      Math.min(
+                        100,
+                        Math.round(
+                          (memoryBackfillProgress.processedPages /
+                            Math.max(1, memoryBackfillProgress.totalTargetPages)) *
+                            100,
+                        ),
+                      ),
+                    )}%`,
+                  }}
+                />
+              </div>
+            </div>
+          )}
+
+          {/* Search & Section Filter Bar */}
+          <div className="border-b border-white/8 bg-[#0f1522] px-4 py-2.5 sm:px-5 space-y-2">
+            <div className="relative">
+              <Search className="pointer-events-none absolute top-1/2 left-3 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
+              <input
+                type="search"
+                value={journalSearchQuery}
+                onChange={(e) => setJournalSearchQuery(e.target.value)}
+                placeholder="Tìm ký ức, số trang, địa điểm, từ khóa, tên NPC..."
+                className="w-full rounded-xl border border-white/12 bg-black/40 py-1.5 pr-3 pl-8.5 text-xs text-white placeholder-slate-500 focus:border-amber-400/50 focus:outline-none"
+              />
+            </div>
+            <div className="flex flex-wrap gap-1.5">
+              {(
+                [
+                  { id: 'all', label: 'Tất cả' },
+                  {
+                    id: 'journal',
+                    label: `Nhật ký (${journalSnapshot.macroSummaries.length + journalSnapshot.microSummaries.length})`,
+                  },
+                  {
+                    id: 'shards',
+                    label: `Kho Ký ức (${mergedLongTermShards.length})`,
+                  },
+                  {
+                    id: 'npcs',
+                    label: `Hồ sơ NPC (${dynamicNpcDossiers.length})`,
+                  },
+                ] as const
+              ).map((tabItem) => (
+                <button
+                  key={tabItem.id}
+                  type="button"
+                  onClick={() => setJournalSectionTab(tabItem.id)}
+                  className={`rounded-xl border px-2.5 py-1 text-[11px] font-semibold transition-colors ${
+                    journalSectionTab === tabItem.id
+                      ? 'border-amber-400/50 bg-amber-500/18 text-amber-200'
+                      : 'border-white/10 bg-white/[0.04] text-slate-300 hover:bg-white/[0.08]'
+                  }`}
+                >
+                  {tabItem.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="flex-1 space-y-4 overflow-y-auto px-4 py-4 sm:px-5">
+            {showJournalSections && (
+              <>
+            {/* Section 1: Working Scratchpad */}
+            <section className="rounded-2xl border border-emerald-400/25 bg-emerald-950/15 p-3.5">
+              <div className="flex items-center justify-between gap-2">
+                <div className="min-w-0">
+                  <h3 className="text-xs font-bold uppercase tracking-wider text-emerald-300">
+                    Nháp Hiện Trường (Working Scratchpad)
+                  </h3>
+                  <p className="text-[11px] text-slate-400">
+                    {pad.lastTurnNumber
+                      ? `Đồng bộ hết Trang ${pad.lastTurnNumber} · Ghim ngay trước lượt mới`
+                      : 'Tự động cập nhật sau mỗi lượt viết'}
+                  </p>
+                </div>
+                {canEdit && !editingPad && (
+                  <button
+                    type="button"
+                    onClick={startEditScratchpad}
+                    className="inline-flex shrink-0 items-center gap-1 rounded-xl border border-emerald-400/30 bg-emerald-500/12 px-2.5 py-1.5 text-[11px] font-semibold text-emerald-200 transition-colors hover:bg-emerald-500/22"
+                  >
+                    <Edit3 className="h-3 w-3" />
+                    <span>Sửa</span>
+                  </button>
+                )}
+              </div>
+
+              {editingPad ? (
+                <div className="mt-3 space-y-2.5">
+                  <div>
+                    <label className="mb-1 block text-[11px] font-semibold text-slate-300">
+                      a) Mục tiêu ngay trước mắt
+                    </label>
+                    <input
+                      type="text"
+                      value={padGoalDraft}
+                      onChange={(e) => setPadGoalDraft(e.target.value)}
+                      placeholder="VD: Gặp trưởng lão tại Tử Trúc Lâm để hỏi tung tích ngọc bội..."
+                      className="w-full rounded-xl border border-white/15 bg-black/40 px-3 py-2 text-xs text-white placeholder-slate-500 focus:border-emerald-400/60 focus:outline-none"
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-[11px] font-semibold text-slate-300">
+                      b) NPC đang có mặt (cách nhau dấu phẩy)
+                    </label>
+                    <input
+                      type="text"
+                      value={padNpcsDraft}
+                      onChange={(e) => setPadNpcsDraft(e.target.value)}
+                      placeholder="VD: Tô Mộc Thanh, Trương Tam"
+                      className="w-full rounded-xl border border-white/15 bg-black/40 px-3 py-2 text-xs text-white placeholder-slate-500 focus:border-emerald-400/60 focus:outline-none"
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-[11px] font-semibold text-slate-300">
+                      c) Vật phẩm / vũ khí vừa rút hoặc đổi (mỗi dòng 1 mục)
+                    </label>
+                    <textarea
+                      rows={2}
+                      value={padItemsDraft}
+                      onChange={(e) => setPadItemsDraft(e.target.value)}
+                      className="w-full rounded-xl border border-white/15 bg-black/40 px-3 py-2 text-xs text-white placeholder-slate-500 focus:border-emerald-400/60 focus:outline-none"
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-[11px] font-semibold text-slate-300">
+                      d) Lời hứa / giao kèo vừa chốt (mỗi dòng 1 mục)
+                    </label>
+                    <textarea
+                      rows={2}
+                      value={padPromisesDraft}
+                      onChange={(e) => setPadPromisesDraft(e.target.value)}
+                      className="w-full rounded-xl border border-white/15 bg-black/40 px-3 py-2 text-xs text-white placeholder-slate-500 focus:border-emerald-400/60 focus:outline-none"
+                    />
+                  </div>
+                  <div className="flex items-center justify-end gap-2 pt-1">
+                    <button
+                      type="button"
+                      onClick={() => setEditingPad(false)}
+                      className="rounded-xl border border-white/12 bg-white/[0.04] px-3 py-1.5 text-xs font-semibold text-slate-300 hover:bg-white/[0.09]"
+                    >
+                      Hủy
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleSaveScratchpad}
+                      className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-500 px-3 py-1.5 text-xs font-bold text-slate-950 hover:bg-emerald-400"
+                    >
+                      <Save className="h-3.5 w-3.5" />
+                      <span>Lưu nháp</span>
+                    </button>
+                  </div>
+                </div>
+              ) : padHasData ? (
+                <dl className="mt-2.5 space-y-1.5 text-xs leading-relaxed">
+                  <div>
+                    <dt className="font-semibold text-emerald-200/90">
+                      Mục tiêu tức thời:
+                    </dt>
+                    <dd className="text-slate-200">
+                      {pad.immediateGoal || 'Chưa ghi nhận'}
+                    </dd>
+                  </div>
+                  <div>
+                    <dt className="font-semibold text-emerald-200/90">
+                      NPC tại hiện trường:
+                    </dt>
+                    <dd className="text-slate-200">
+                      {pad.presentNpcs.length
+                        ? pad.presentNpcs.join(', ')
+                        : 'Cảnh riêng / chưa có NPC đứng cạnh'}
+                    </dd>
+                  </div>
+                  {pad.activeItems.length > 0 && (
+                    <div>
+                      <dt className="font-semibold text-emerald-200/90">
+                        Vật phẩm vừa rút/đổi:
+                      </dt>
+                      <dd className="text-slate-200">
+                        {pad.activeItems.join(' · ')}
+                      </dd>
+                    </div>
+                  )}
+                  {pad.activePromises.length > 0 && (
+                    <div>
+                      <dt className="font-semibold text-emerald-200/90">
+                        Lời hứa / giao kèo vừa chốt:
+                      </dt>
+                      <dd className="text-slate-200">
+                        {pad.activePromises.join(' · ')}
+                      </dd>
+                    </div>
+                  )}
+                </dl>
+              ) : (
+                <p className="mt-2 text-xs text-slate-400">
+                  Chưa có dữ liệu nháp hiện trường. Nháp sẽ tự động trích xuất ngay sau lượt viết đầu tiên.
+                </p>
+              )}
+            </section>
+
+            {/* Section 2: Macro Chapter Summaries (25 pages/chapter) */}
+            <section className="rounded-2xl border border-amber-400/25 bg-amber-950/12 p-3.5">
+              <div className="flex items-center justify-between gap-2">
+                <div>
+                  <h3 className="text-xs font-bold uppercase tracking-wider text-amber-300">
+                    Tóm Tắt Chương (25 trang / chương)
+                  </h3>
+                  <p className="text-[11px] text-slate-400">
+                    Tự động gộp mỗi khi đủ 5 chặng 5 trang (giữ nguyên mốc Trang 1–25)
+                  </p>
+                </div>
+              </div>
+
+              {filteredMacros.length === 0 ? (
+                <p className="mt-2.5 text-xs text-slate-400">
+                  {normSearch
+                    ? 'Không tìm thấy Chương nào khớp từ khóa.'
+                    : 'Chưa có Chương nào được gộp (cần đủ 25 trang ngoài cửa sổ 5 lượt gần nhất).'}
+                </p>
+              ) : (
+                <div className="mt-3 space-y-2.5">
+                  {filteredMacros.map((macro) => {
+                    const isEditing = editingMacroId === macro.id;
+                    return (
+                      <div
+                        key={macro.id}
+                        className="rounded-xl border border-white/10 bg-black/30 p-3"
+                      >
+                        {isEditing ? (
+                          <div className="space-y-2">
+                            <input
+                              type="text"
+                              value={macroTitleDraft}
+                              onChange={(e) => setMacroTitleDraft(e.target.value)}
+                              className="w-full rounded-xl border border-white/15 bg-black/45 px-3 py-1.5 text-xs font-semibold text-white focus:border-amber-400/60 focus:outline-none"
+                            />
+                            <textarea
+                              rows={7}
+                              value={macroSummaryDraft}
+                              onChange={(e) =>
+                                setMacroSummaryDraft(e.target.value)
+                              }
+                              className="w-full rounded-xl border border-white/15 bg-black/45 px-3 py-2 text-xs leading-relaxed text-slate-100 focus:border-amber-400/60 focus:outline-none"
+                            />
+                            <div className="flex justify-end gap-2">
+                              <button
+                                type="button"
+                                onClick={() => setEditingMacroId(null)}
+                                className="rounded-xl border border-white/12 px-2.5 py-1 text-xs text-slate-300 hover:bg-white/[0.08]"
+                              >
+                                Hủy
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleSaveMacro(macro.id)}
+                                className="inline-flex items-center gap-1 rounded-xl bg-amber-400 px-3 py-1 text-xs font-bold text-slate-950 hover:bg-amber-300"
+                              >
+                                <Save className="h-3 w-3" />
+                                <span>Lưu chương</span>
+                              </button>
+                            </div>
+                          </div>
+                        ) : (
+                          <>
+                            <div className="flex items-start justify-between gap-2">
+                              <div className="min-w-0">
+                                <span className="inline-block rounded-md bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-bold text-amber-200 tabular-nums">
+                                  Chương {macro.chapterIndex} · Tr. {macro.fromPage}–
+                                  {macro.toPage}
+                                </span>
+                                <h4 className="mt-1 text-xs font-bold text-white">
+                                  {macro.title}
+                                </h4>
+                              </div>
+                              {canEdit && (
+                                <div className="flex shrink-0 items-center gap-1">
+                                  <button
+                                    type="button"
+                                    onClick={() => handleStartEditMacro(macro)}
+                                    aria-label="Sửa tóm tắt chương"
+                                    className="rounded-xl p-1.5 text-slate-400 hover:bg-white/[0.08] hover:text-amber-200"
+                                  >
+                                    <Edit3 className="h-3.5 w-3.5" />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleDeleteMacro(macro.id)}
+                                    aria-label="Xóa chương này"
+                                    className="rounded-xl p-1.5 text-slate-400 hover:bg-rose-500/15 hover:text-rose-300"
+                                  >
+                                    <Trash2 className="h-3.5 w-3.5" />
+                                  </button>
+                                </div>
+                              )}
+                            </div>
+                            <p className="mt-1.5 text-xs leading-relaxed text-slate-300 whitespace-pre-line break-words">
+                              {macro.summary}
+                            </p>
+                          </>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </section>
+
+            {/* Section 3: Micro Rolling Journal (5-page batches) */}
+            <section className="rounded-2xl border border-sky-400/25 bg-sky-950/12 p-3.5">
+              <div>
+                <h3 className="text-xs font-bold uppercase tracking-wider text-sky-300">
+                  Nhật Ký Chặng 5 Trang (Chờ gộp Chương)
+                </h3>
+                <p className="text-[11px] text-slate-400">
+                  Tự động nén mỗi khi có đủ 5 trang ngoài cửa sổ 5 lượt gần nhất
+                </p>
+              </div>
+
+              {filteredMicros.length === 0 ? (
+                <p className="mt-2.5 text-xs text-slate-400">
+                  {normSearch
+                    ? 'Không tìm thấy chặng 5 trang nào khớp từ khóa.'
+                    : 'Chưa có chặng 5 trang chờ gộp (chỉ kích hoạt khi truyện có trên 10 trang hoặc vừa gộp hết thành Chương).'}
+                </p>
+              ) : (
+                <div className="mt-3 space-y-2.5">
+                  {filteredMicros.map((micro) => {
+                    const isEditing = editingMicroId === micro.id;
+                    return (
+                      <div
+                        key={micro.id}
+                        className="rounded-xl border border-white/10 bg-black/30 p-3"
+                      >
+                        {isEditing ? (
+                          <div className="space-y-2">
+                            <span className="text-[11px] font-bold text-sky-200">
+                              Chặng Trang {micro.fromPage}–{micro.toPage} (mỗi dòng 1 gạch đầu dòng)
+                            </span>
+                            <textarea
+                              rows={6}
+                              value={microBulletsDraft}
+                              onChange={(e) =>
+                                setMicroBulletsDraft(e.target.value)
+                              }
+                              className="w-full rounded-xl border border-white/15 bg-black/45 px-3 py-2 text-xs leading-relaxed text-slate-100 focus:border-sky-400/60 focus:outline-none"
+                            />
+                            <div className="flex justify-end gap-2">
+                              <button
+                                type="button"
+                                onClick={() => setEditingMicroId(null)}
+                                className="rounded-xl border border-white/12 px-2.5 py-1 text-xs text-slate-300 hover:bg-white/[0.08]"
+                              >
+                                Hủy
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleSaveMicro(micro.id)}
+                                className="inline-flex items-center gap-1 rounded-xl bg-sky-400 px-3 py-1 text-xs font-bold text-slate-950 hover:bg-sky-300"
+                              >
+                                <Save className="h-3 w-3" />
+                                <span>Lưu chặng</span>
+                              </button>
+                            </div>
+                          </div>
+                        ) : (
+                          <>
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="rounded-md bg-sky-500/15 px-1.5 py-0.5 text-[10px] font-bold text-sky-200 tabular-nums">
+                                Tr. {micro.fromPage}–{micro.toPage}
+                              </span>
+                              {canEdit && (
+                                <div className="flex shrink-0 items-center gap-1">
+                                  <button
+                                    type="button"
+                                    onClick={() => handleStartEditMicro(micro)}
+                                    aria-label="Sửa nhật ký chặng"
+                                    className="rounded-xl p-1.5 text-slate-400 hover:bg-white/[0.08] hover:text-sky-200"
+                                  >
+                                    <Edit3 className="h-3.5 w-3.5" />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleDeleteMicro(micro.id)}
+                                    aria-label="Xóa nhật ký chặng"
+                                    className="rounded-xl p-1.5 text-slate-400 hover:bg-rose-500/15 hover:text-rose-300"
+                                  >
+                                    <Trash2 className="h-3.5 w-3.5" />
+                                  </button>
+                                </div>
+                              )}
+                            </div>
+                            <ul className="mt-1.5 space-y-1.5 text-xs leading-relaxed text-slate-300">
+                              {micro.bullets.map((b, idx) => (
+                                <li key={idx} className="flex gap-1.5">
+                                  <span className="shrink-0 text-sky-400">•</span>
+                                  <span className="whitespace-pre-line break-words">
+                                    {b}
+                                  </span>
+                                </li>
+                              ))}
+                            </ul>
+                          </>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </section>
+              </>
+            )}
+
+            {/* Section 4: Hybrid RAG Long-Term Memory Shards (IndexedDB `longTermMemories`) */}
+            {showShardsSection && (
+              <section className="rounded-2xl border border-violet-400/25 bg-violet-950/12 p-3.5">
+                <div className="flex items-center justify-between gap-2">
+                  <div>
+                    <h3 className="text-xs font-bold uppercase tracking-wider text-violet-300">
+                      Kho Ký Ức Dài Hạn (Hybrid RAG)
+                    </h3>
+                    <p className="text-[11px] text-slate-400">
+                      Lưu từng mảnh ký ức theo trang trong IndexedDB · tự động gợi nhắc Top 4 mảnh cũ khớp ngữ cảnh
+                    </p>
+                  </div>
+                </div>
+
+                {filteredShards.length === 0 ? (
+                  <p className="mt-2.5 text-xs text-slate-400">
+                    {normSearch
+                      ? 'Không tìm thấy mảnh ký ức nào khớp từ khóa.'
+                      : 'Chưa có mảnh ký ức dài hạn nào. Hệ thống sẽ tự động trích xuất chạy ngầm sau mỗi trang truyện hoàn tất.'}
+                  </p>
+                ) : (
+                  <div className="mt-3 space-y-2.5">
+                    {filteredShards.map((shard) => {
+                      const isEditing = editingShardId === shard.id;
+                      const hasVec =
+                        Array.isArray(shard.vector) && shard.vector.length > 0;
+                      return (
+                        <div
+                          key={shard.id}
+                          className="rounded-xl border border-white/10 bg-black/30 p-3"
+                        >
+                          {isEditing ? (
+                            <div className="space-y-2">
+                              <div className="flex flex-wrap items-center justify-between gap-2">
+                                <span className="text-[11px] font-bold text-violet-200 tabular-nums">
+                                  Mảnh Ký ức · Trang {shard.pageNumber}
+                                </span>
+                                <label className="flex items-center gap-1.5 text-[11px] text-slate-300">
+                                  <span>Độ quan trọng:</span>
+                                  <select
+                                    value={shardImportanceDraft}
+                                    onChange={(e) =>
+                                      setShardImportanceDraft(
+                                        Number(e.target.value) as LongTermShardImportance,
+                                      )
+                                    }
+                                    className="rounded-lg border border-white/15 bg-black/60 px-2 py-0.5 text-xs text-white"
+                                  >
+                                    {[1, 2, 3, 4, 5].map((lv) => (
+                                      <option key={lv} value={lv}>
+                                        {lv}/5
+                                      </option>
+                                    ))}
+                                  </select>
+                                </label>
+                              </div>
+                              <textarea
+                                rows={5}
+                                value={shardContentDraft}
+                                onChange={(e) =>
+                                  setShardContentDraft(e.target.value)
+                                }
+                                placeholder="Nội dung sự kiện, manh mối, giao dịch hoặc chi tiết..."
+                                className="w-full rounded-xl border border-white/15 bg-black/45 px-3 py-2 text-xs leading-relaxed text-slate-100 focus:border-violet-400/60 focus:outline-none"
+                              />
+                              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                                <input
+                                  type="text"
+                                  value={shardLocationDraft}
+                                  onChange={(e) =>
+                                    setShardLocationDraft(e.target.value)
+                                  }
+                                  placeholder="Địa điểm..."
+                                  className="rounded-xl border border-white/15 bg-black/45 px-3 py-1.5 text-xs text-white focus:border-violet-400/60 focus:outline-none"
+                                />
+                                <input
+                                  type="text"
+                                  value={shardNpcsDraft}
+                                  onChange={(e) =>
+                                    setShardNpcsDraft(e.target.value)
+                                  }
+                                  placeholder="NPC (cách nhau dấu phẩy)..."
+                                  className="rounded-xl border border-white/15 bg-black/45 px-3 py-1.5 text-xs text-white focus:border-violet-400/60 focus:outline-none"
+                                />
+                              </div>
+                              <input
+                                type="text"
+                                value={shardKeywordsDraft}
+                                onChange={(e) =>
+                                  setShardKeywordsDraft(e.target.value)
+                                }
+                                placeholder="Từ khóa / Tên riêng / Vật phẩm (cách nhau dấu phẩy)..."
+                                className="w-full rounded-xl border border-white/15 bg-black/45 px-3 py-1.5 text-xs text-white focus:border-violet-400/60 focus:outline-none"
+                              />
+                              <div className="flex justify-end gap-2">
+                                <button
+                                  type="button"
+                                  onClick={() => setEditingShardId(null)}
+                                  className="rounded-xl border border-white/12 px-2.5 py-1 text-xs text-slate-300 hover:bg-white/[0.08]"
+                                >
+                                  Hủy
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => handleSaveShard(shard)}
+                                  className="inline-flex items-center gap-1 rounded-xl bg-violet-400 px-3 py-1 text-xs font-bold text-slate-950 hover:bg-violet-300"
+                                >
+                                  <Save className="h-3 w-3" />
+                                  <span>Lưu ký ức</span>
+                                </button>
+                              </div>
+                            </div>
+                          ) : (
+                            <>
+                              <div className="flex items-start justify-between gap-2">
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  <span className="rounded-md bg-violet-500/18 px-1.5 py-0.5 text-[10px] font-bold text-violet-200 tabular-nums">
+                                    Tr. {shard.pageNumber}
+                                  </span>
+                                  <span className="rounded-md bg-white/[0.06] px-1.5 py-0.5 text-[10px] font-semibold text-amber-200/90 tabular-nums">
+                                    ★ {shard.importance}/5
+                                  </span>
+                                  {shard.location && (
+                                    <span className="rounded-md bg-white/[0.06] px-1.5 py-0.5 text-[10px] text-slate-300">
+                                      {shard.location}
+                                    </span>
+                                  )}
+                                  {hasVec && (
+                                    <span className="rounded-md bg-emerald-500/12 px-1.5 py-0.5 text-[10px] text-emerald-300">
+                                      Vector
+                                    </span>
+                                  )}
+                                </div>
+                                {canEdit && (
+                                  <div className="flex shrink-0 items-center gap-1">
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        handleStartEditShard(shard)
+                                      }
+                                      aria-label="Sửa mảnh ký ức"
+                                      className="rounded-xl p-1.5 text-slate-400 hover:bg-white/[0.08] hover:text-violet-200"
+                                    >
+                                      <Edit3 className="h-3.5 w-3.5" />
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        handleDeleteShard(shard.id)
+                                      }
+                                      aria-label="Xóa mảnh ký ức"
+                                      className="rounded-xl p-1.5 text-slate-400 hover:bg-rose-500/15 hover:text-rose-300"
+                                    >
+                                      <Trash2 className="h-3.5 w-3.5" />
+                                    </button>
+                                  </div>
+                                )}
+                              </div>
+                              <p className="mt-1.5 text-xs leading-relaxed text-slate-200 whitespace-pre-line break-words">
+                                {shard.content}
+                              </p>
+                              {((shard.npcs && shard.npcs.length > 0) ||
+                                (shard.keywords &&
+                                  shard.keywords.length > 0)) && (
+                                <div className="mt-2 flex flex-wrap gap-1">
+                                  {(shard.npcs || []).map((n, i) => (
+                                    <span
+                                      key={`n_${i}`}
+                                      className="rounded-md border border-sky-400/20 bg-sky-500/10 px-1.5 py-0.5 text-[10px] text-sky-200"
+                                    >
+                                      {n}
+                                    </span>
+                                  ))}
+                                  {(shard.keywords || []).map((k, i) => (
+                                    <span
+                                      key={`k_${i}`}
+                                      className="rounded-md border border-white/10 bg-white/[0.04] px-1.5 py-0.5 text-[10px] text-slate-300"
+                                    >
+                                      #{k}
+                                    </span>
+                                  ))}
+                                </div>
+                              )}
+                            </>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </section>
+            )}
+
+            {/* Section 5: Dynamic Context-Aware NPC Dossiers */}
+            {showNpcsSection && (
+              <section className="rounded-2xl border border-rose-400/25 bg-rose-950/10 p-3.5">
+                <div>
+                  <h3 className="text-xs font-bold uppercase tracking-wider text-rose-300">
+                    Hồ Sơ NPC Động (Theo Ngữ Cảnh)
+                  </h3>
+                  <p className="text-[11px] text-slate-400">
+                    Chỉ tự nạp vào prompt khi NPC đang có mặt, xuất hiện trong 3 trang gần nhất hoặc được gợi nhắc qua ký ức
+                  </p>
+                </div>
+
+                {filteredDossiers.length === 0 ? (
+                  <p className="mt-2.5 text-xs text-slate-400">
+                    {normSearch
+                      ? 'Không tìm thấy hồ sơ NPC nào khớp từ khóa.'
+                      : 'Chưa có hồ sơ NPC động nào được ghi nhận.'}
+                  </p>
+                ) : (
+                  <div className="mt-3 space-y-2.5">
+                    {filteredDossiers.map((dossier) => {
+                      const isEditing = editingDossierId === dossier.id;
+                      return (
+                        <div
+                          key={dossier.id}
+                          className="rounded-xl border border-white/10 bg-black/30 p-3"
+                        >
+                          {isEditing ? (
+                            <div className="space-y-2">
+                              <span className="text-[11px] font-bold text-rose-200">
+                                {dossier.name} (cập nhật mốc Tr.{' '}
+                                {dossier.lastSeenPage})
+                              </span>
+                              <div>
+                                <label className="mb-1 block text-[11px] text-slate-300">
+                                  Ấn tượng / Thái độ mới nhất với nhân vật chính
+                                </label>
+                                <input
+                                  type="text"
+                                  value={dossierImpressionDraft}
+                                  onChange={(e) =>
+                                    setDossierImpressionDraft(e.target.value)
+                                  }
+                                  className="w-full rounded-xl border border-white/15 bg-black/45 px-3 py-1.5 text-xs text-white focus:border-rose-400/60 focus:outline-none"
+                                />
+                              </div>
+                              <div>
+                                <label className="mb-1 block text-[11px] text-slate-300">
+                                  Mục tiêu / Bí mật đang theo đuổi
+                                </label>
+                                <input
+                                  type="text"
+                                  value={dossierGoalDraft}
+                                  onChange={(e) =>
+                                    setDossierGoalDraft(e.target.value)
+                                  }
+                                  className="w-full rounded-xl border border-white/15 bg-black/45 px-3 py-1.5 text-xs text-white focus:border-rose-400/60 focus:outline-none"
+                                />
+                              </div>
+                              <div>
+                                <label className="mb-1 block text-[11px] text-slate-300">
+                                  Vị trí địa lý hiện tại (Vùng/Châu lục + Địa điểm cụ thể)
+                                </label>
+                                <input
+                                  type="text"
+                                  value={dossierLocationDraft}
+                                  onChange={(e) =>
+                                    setDossierLocationDraft(e.target.value)
+                                  }
+                                  placeholder="VD: Đông Hoang - Bạch Lộ Phường Thị"
+                                  className="w-full rounded-xl border border-white/15 bg-black/45 px-3 py-1.5 text-xs text-white focus:border-rose-400/60 focus:outline-none"
+                                />
+                              </div>
+                              <div>
+                                <label className="mb-1 block text-[11px] text-slate-300">
+                                  Tài sản &amp; Vật tư hiện có
+                                </label>
+                                <input
+                                  type="text"
+                                  value={dossierResourcesDraft}
+                                  onChange={(e) =>
+                                    setDossierResourcesDraft(e.target.value)
+                                  }
+                                  placeholder="VD: Còn ~350 lượng bạc, 2 bình đan dược..."
+                                  className="w-full rounded-xl border border-white/15 bg-black/45 px-3 py-1.5 text-xs text-white focus:border-rose-400/60 focus:outline-none"
+                                />
+                              </div>
+                              <div className="flex justify-end gap-2">
+                                <button
+                                  type="button"
+                                  onClick={() => setEditingDossierId(null)}
+                                  className="rounded-xl border border-white/12 px-2.5 py-1 text-xs text-slate-300 hover:bg-white/[0.08]"
+                                >
+                                  Hủy
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => handleSaveDossier(dossier.id)}
+                                  className="inline-flex items-center gap-1 rounded-xl bg-rose-400 px-3 py-1 text-xs font-bold text-slate-950 hover:bg-rose-300"
+                                >
+                                  <Save className="h-3 w-3" />
+                                  <span>Lưu hồ sơ</span>
+                                </button>
+                              </div>
+                            </div>
+                          ) : (
+                            <>
+                              <div className="flex items-start justify-between gap-2">
+                                <div className="flex flex-wrap items-center gap-2">
+                                  <span className="text-xs font-bold text-white">
+                                    {dossier.name}
+                                  </span>
+                                  <span className="rounded-md bg-rose-500/15 px-1.5 py-0.5 text-[10px] font-bold text-rose-200 tabular-nums">
+                                    Gặp gần nhất: Tr. {dossier.lastSeenPage}
+                                  </span>
+                                </div>
+                                {canEdit && (
+                                  <div className="flex shrink-0 items-center gap-1">
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        handleStartEditDossier(dossier)
+                                      }
+                                      aria-label="Sửa hồ sơ NPC"
+                                      className="rounded-xl p-1.5 text-slate-400 hover:bg-white/[0.08] hover:text-rose-200"
+                                    >
+                                      <Edit3 className="h-3.5 w-3.5" />
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        handleDeleteDossier(dossier.id)
+                                      }
+                                      aria-label="Xóa hồ sơ NPC"
+                                      className="rounded-xl p-1.5 text-slate-400 hover:bg-rose-500/15 hover:text-rose-300"
+                                    >
+                                      <Trash2 className="h-3.5 w-3.5" />
+                                    </button>
+                                  </div>
+                                )}
+                              </div>
+                              <dl className="mt-1.5 space-y-1 text-xs leading-relaxed">
+                                {dossier.location && (
+                                  <div>
+                                    <dt className="inline font-semibold text-cyan-200/90">
+                                      Vị trí địa lý (Tr. {dossier.lastSeenPage}):{' '}
+                                    </dt>
+                                    <dd className="inline text-slate-300">
+                                      {dossier.location}
+                                    </dd>
+                                  </div>
+                                )}
+                                {dossier.latestImpression && (
+                                  <div>
+                                    <dt className="inline font-semibold text-rose-200/90">
+                                      Ấn tượng:{' '}
+                                    </dt>
+                                    <dd className="inline text-slate-300">
+                                      {dossier.latestImpression}
+                                    </dd>
+                                  </div>
+                                )}
+                                {dossier.activeGoalOrSecret && (
+                                  <div>
+                                    <dt className="inline font-semibold text-amber-200/90">
+                                      Mục tiêu / Bí mật:{' '}
+                                    </dt>
+                                    <dd className="inline text-slate-300">
+                                      {dossier.activeGoalOrSecret}
+                                    </dd>
+                                  </div>
+                                )}
+                                {dossier.resources && (
+                                  <div>
+                                    <dt className="inline font-semibold text-emerald-200/90">
+                                      Tài sản &amp; Vật tư:{' '}
+                                    </dt>
+                                    <dd className="inline text-slate-300">
+                                      {dossier.resources}
+                                    </dd>
+                                  </div>
+                                )}
+                              </dl>
+                            </>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </section>
+            )}
+          </div>
+        </div>
+      </div>,
+      document.body,
+    );
+  }
+
+  const renderGenrePortal = (genreContent: ReactNode) =>
+    createPortal(
+      <>
+        {genreContent}
+        {effectiveMemory && (
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              setJournalOpen(true);
+            }}
+            aria-label="Mở Sổ Nhật Ký Hành Trình"
+            className="fixed top-2.5 left-3 z-[96] inline-flex items-center gap-1.5 rounded-xl border border-amber-400/35 bg-[#0e1422]/92 px-3 py-1.5 text-xs font-semibold text-amber-200 shadow-lg backdrop-blur-md transition-colors hover:border-amber-300/60 hover:bg-amber-500/20 hover:text-white"
+          >
+            <BookOpen className="h-3.5 w-3.5 shrink-0 text-amber-300" />
+            <span>Nhật ký</span>
+            {journalBadgeCount > 0 && (
+              <span className="rounded-md bg-amber-400/20 px-1.5 py-0.5 text-[10px] font-bold text-amber-200 tabular-nums">
+                {journalBadgeCount}
+              </span>
+            )}
+          </button>
+        )}
+      </>,
+      document.body,
+    );
 
   const syncLabel = isLiveStream
     ? `Trang ${currentPageIndex + 1} · Trực tiếp`
@@ -1675,7 +3112,7 @@ export function MvuPanelModal({
         : 'Chưa có nhân vật hay đối tác nào được ghi nhận trong mạch truyện tới trang này.';
 
   if (isOnePiece) {
-    return createPortal(
+    return renderGenrePortal(
       <div
         className="fixed inset-0 z-[92] flex items-end justify-center bg-black/78 sm:items-center sm:p-4"
         role="dialog"
@@ -1703,13 +3140,12 @@ export function MvuPanelModal({
             onUpdateSnapshot ? handleDismissObjective : undefined
           }
         />
-      </div>,
-      document.body,
+      </div>
     );
   }
 
   if (flavor === 'wuxia') {
-    return createPortal(
+    return renderGenrePortal(
       <div
         className="fixed inset-0 z-[92] flex items-end justify-center bg-black/76 sm:items-center sm:p-4"
         role="dialog"
@@ -1748,13 +3184,12 @@ export function MvuPanelModal({
             onUpdateSnapshot ? handleUnequipLeaderboardTitle : undefined
           }
         />
-      </div>,
-      document.body,
+      </div>
     );
   }
 
   if (flavor === 'xianxia') {
-    return createPortal(
+    return renderGenrePortal(
       <div
         className="fixed inset-0 z-[92] flex items-end justify-center bg-black/80 sm:items-center sm:p-4"
         role="dialog"
@@ -1789,13 +3224,12 @@ export function MvuPanelModal({
             onUpdateSnapshot ? handleDismissObjective : undefined
           }
         />
-      </div>,
-      document.body,
+      </div>
     );
   }
 
   if (flavor === 'showbiz') {
-    return createPortal(
+    return renderGenrePortal(
       <ShowbizMagazineMvu
         onClose={onClose}
         mcName={displayName}
@@ -1816,13 +3250,12 @@ export function MvuPanelModal({
         onInjectAction={onInjectAction}
         onUpdateSnapshot={onUpdateSnapshot}
         onUpdatePortrait={handleSelectPortrait}
-      />,
-      document.body,
+      />
     );
   }
 
   if (flavor === 'pokemon') {
-    return createPortal(
+    return renderGenrePortal(
       <PokemonRotomMvu
         snapshot={snapshot}
         pokemonStarter={pokemonStarter}
@@ -1844,13 +3277,12 @@ export function MvuPanelModal({
         onDismissObjective={
           onUpdateSnapshot ? handleDismissObjective : undefined
         }
-      />,
-      document.body,
+      />
     );
   }
 
   if (flavor === 'hong_kong') {
-    return createPortal(
+    return renderGenrePortal(
       <HongKongTriadMvu
         snapshot={snapshot}
         mcName={displayName}
@@ -1861,13 +3293,12 @@ export function MvuPanelModal({
         isLiveStream={isLiveStream}
         onClose={onClose}
         onInjectAction={onInjectAction}
-      />,
-      document.body,
+      />
     );
   }
 
   if (flavor === 'esports') {
-    return createPortal(
+    return renderGenrePortal(
       <EsportsProMvu
         snapshot={snapshot}
         mcName={displayName}
@@ -1878,13 +3309,12 @@ export function MvuPanelModal({
         isLiveStream={isLiveStream}
         onClose={onClose}
         onInjectAction={onInjectAction}
-      />,
-      document.body,
+      />
     );
   }
 
   if (flavor === 'football') {
-    return createPortal(
+    return renderGenrePortal(
       <FootballCareerMvu
         snapshot={snapshot}
         mcName={displayName}
@@ -1895,13 +3325,12 @@ export function MvuPanelModal({
         isLiveStream={isLiveStream}
         onClose={onClose}
         onInjectAction={onInjectAction}
-      />,
-      document.body,
+      />
     );
   }
 
   if (flavor === 'webnovel') {
-    return createPortal(
+    return renderGenrePortal(
       <WebnovelCareerMvu
         snapshot={snapshot}
         mcName={displayName}
@@ -1912,13 +3341,12 @@ export function MvuPanelModal({
         isLiveStream={isLiveStream}
         onClose={onClose}
         onInjectAction={onInjectAction}
-      />,
-      document.body,
+      />
     );
   }
 
   if (flavor === 'tycoon') {
-    return createPortal(
+    return renderGenrePortal(
       <TycoonMvu
         snapshot={snapshot}
         mcName={displayName}
@@ -1929,13 +3357,12 @@ export function MvuPanelModal({
         isLiveStream={isLiveStream}
         onClose={onClose}
         onInjectAction={onInjectAction}
-      />,
-      document.body,
+      />
     );
   }
 
   if (flavor === 'sandbox_god') {
-    return createPortal(
+    return renderGenrePortal(
       <SandboxGodMvu
         snapshot={snapshot}
         mcName={displayName}
@@ -1946,13 +3373,12 @@ export function MvuPanelModal({
         isLiveStream={isLiveStream}
         onClose={onClose}
         onInjectAction={onInjectAction}
-      />,
-      document.body,
+      />
     );
   }
 
   if (flavor === 'beast_tamer') {
-    return createPortal(
+    return renderGenrePortal(
       <BeastTamerMvu
         snapshot={snapshot}
         mcName={displayName}
@@ -1963,13 +3389,12 @@ export function MvuPanelModal({
         isLiveStream={isLiveStream}
         onClose={onClose}
         onInjectAction={onInjectAction}
-      />,
-      document.body,
+      />
     );
   }
 
   if (flavor === 'real_world_sim') {
-    return createPortal(
+    return renderGenrePortal(
       <RealWorldSimMvu
         snapshot={snapshot}
         mcName={displayName}
@@ -1980,13 +3405,12 @@ export function MvuPanelModal({
         isLiveStream={isLiveStream}
         onClose={onClose}
         onInjectAction={onInjectAction}
-      />,
-      document.body,
+      />
     );
   }
 
   if (flavor === 'huang_tian_hou_thu') {
-    return createPortal(
+    return renderGenrePortal(
       <HuangTianHouThuMvu
         snapshot={snapshot}
         mcName={displayName}
@@ -1997,13 +3421,12 @@ export function MvuPanelModal({
         isLiveStream={isLiveStream}
         onClose={onClose}
         onInjectAction={onInjectAction}
-      />,
-      document.body,
+      />
     );
   }
 
   if (flavor === 'eidolon_vrmmo' || flavor === 'xianxia_vrmmo') {
-    return createPortal(
+    return renderGenrePortal(
       <EidolonVrmmoMvu
         snapshot={snapshot}
         mcName={displayName}
@@ -2015,13 +3438,12 @@ export function MvuPanelModal({
         onClose={onClose}
         onInjectAction={onInjectAction}
         onUpdateSnapshot={onUpdateSnapshot}
-      />,
-      document.body,
+      />
     );
   }
 
   if (flavor === 'kairo_studio') {
-    return createPortal(
+    return renderGenrePortal(
       <KairoStudioMvu
         snapshot={snapshot}
         mcName={displayName}
@@ -2032,13 +3454,12 @@ export function MvuPanelModal({
         isLiveStream={isLiveStream}
         onClose={onClose}
         onInjectAction={onInjectAction}
-      />,
-      document.body,
+      />
     );
   }
 
   if (flavor === 'hunter_jujutsu') {
-    return createPortal(
+    return renderGenrePortal(
       <HunterJujutsuMvu
         snapshot={snapshot}
         mcName={displayName}
@@ -2049,13 +3470,12 @@ export function MvuPanelModal({
         isLiveStream={isLiveStream}
         onClose={onClose}
         onInjectAction={onInjectAction}
-      />,
-      document.body,
+      />
     );
   }
 
   if (flavor === 'court_intrigue') {
-    return createPortal(
+    return renderGenrePortal(
       <CourtIntrigueMvu
         snapshot={snapshot}
         mcName={displayName}
@@ -2066,8 +3486,7 @@ export function MvuPanelModal({
         isLiveStream={isLiveStream}
         onClose={onClose}
         onInjectAction={onInjectAction}
-      />,
-      document.body,
+      />
     );
   }
 
@@ -2076,15 +3495,14 @@ export function MvuPanelModal({
       sourcePageIndex !== null && sourcePageIndex !== undefined && sourcePageIndex >= 0
         ? `Trang ${sourcePageIndex + 1}`
         : `Trang ${currentPageIndex + 1}`;
-    return createPortal(
+    return renderGenrePortal(
       <DongKinhMvu
         snapshot={snapshot}
         pageLabel={dkPageLabel}
         mcName={displayName}
         onClose={onClose}
         onInjectAction={onInjectAction}
-      />,
-      document.body,
+      />
     );
   }
 
@@ -2093,14 +3511,13 @@ export function MvuPanelModal({
       sourcePageIndex !== null && sourcePageIndex !== undefined && sourcePageIndex >= 0
         ? `Trang ${sourcePageIndex + 1}`
         : `Trang ${currentPageIndex + 1}`;
-    return createPortal(
+    return renderGenrePortal(
       <KhacBietVanTuongMvu
         snapshot={snapshot}
         mcName={displayName}
         pageLabel={dlPageLabel}
         onClose={onClose}
-      />,
-      document.body,
+      />
     );
   }
 
@@ -2109,19 +3526,18 @@ export function MvuPanelModal({
       sourcePageIndex !== null && sourcePageIndex !== undefined && sourcePageIndex >= 0
         ? `Trang ${sourcePageIndex + 1}`
         : `Trang ${currentPageIndex + 1}`;
-    return createPortal(
+    return renderGenrePortal(
       <CyberpunkMvu
         snapshot={snapshot}
         mcName={displayName}
         pageLabel={cpPageLabel}
         onClose={onClose}
-      />,
-      document.body,
+      />
     );
   }
 
   if (flavor === 'apocalypse') {
-    return createPortal(
+    return renderGenrePortal(
       <ApocalypseMvu
         snapshot={snapshot}
         mcName={displayName}
@@ -2133,13 +3549,12 @@ export function MvuPanelModal({
         isLiveStream={isLiveStream}
         onClose={onClose}
         onInjectAction={onInjectAction}
-      />,
-      document.body,
+      />
     );
   }
 
   if (flavor === 'douluo') {
-    return createPortal(
+    return renderGenrePortal(
       <DouluoMvu
         snapshot={snapshot}
         mcName={displayName}
@@ -2151,8 +3566,7 @@ export function MvuPanelModal({
         isLiveStream={isLiveStream}
         onClose={onClose}
         onInjectAction={onInjectAction}
-      />,
-      document.body,
+      />
     );
   }
 
@@ -2255,14 +3669,32 @@ export function MvuPanelModal({
             </div>
           </div>
 
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label="Đóng bảng MVU"
-            className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl text-slate-400 transition-colors hover:bg-white/[0.08] hover:text-white"
-          >
-            <X className="h-4.5 w-4.5" />
-          </button>
+          <div className="flex shrink-0 items-center gap-1.5">
+            {effectiveMemory && (
+              <button
+                type="button"
+                onClick={() => setJournalOpen(true)}
+                aria-label="Mở Sổ Nhật Ký Hành Trình"
+                className="inline-flex items-center gap-1.5 rounded-xl border border-amber-400/30 bg-amber-500/12 px-2.5 py-2 text-xs font-semibold text-amber-200 transition-colors hover:border-amber-300/50 hover:bg-amber-500/22 hover:text-white"
+              >
+                <BookOpen className="h-3.5 w-3.5 shrink-0 text-amber-300" />
+                <span>Nhật ký</span>
+                {journalBadgeCount > 0 && (
+                  <span className="rounded-md bg-amber-400/20 px-1.5 py-0.5 text-[10px] font-bold text-amber-100 tabular-nums">
+                    {journalBadgeCount}
+                  </span>
+                )}
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="Đóng bảng MVU"
+              className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl text-slate-400 transition-colors hover:bg-white/[0.08] hover:text-white"
+            >
+              <X className="h-4.5 w-4.5" />
+            </button>
+          </div>
         </div>
 
         {/* Responsive Wrapping Tabs (never clips Vietnamese diacritics or hides tabs off-screen) */}

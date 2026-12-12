@@ -490,5 +490,6 @@ export function buildBeastTamerProfilePromptBlock(
       ? `- Chủng tộc & Huyết mạch bản thể: ${p.starterPetSpecies} (${p.bloodline}).`
       : `- Sủng thú khởi đầu đồng hành: ${p.starterPetName} (${p.starterPetSpecies} · Huyết mạch ${p.bloodline}).`,
     '- Cô lập 100% dữ liệu Ngự Thú Đại Lục (KHÔNG rò rỉ dữ liệu cổ trang, showbiz, bóng đá, văn học mạng, thương trường hay sa bàn trùng sào).',
+    '- Khung UI Card tự động: bọc bảng giám định Minh Kính (chỉ số, huyết mạch, nguyên liệu tiến hóa sủng thú) vào `:::system`, truyền tin đồng đội / khế ước tinh thần vào `:::chat`, thông cáo Học Viện / Vạn Bảo Các vào `:::news`, và bảng đấu giá / giao dịch tài nguyên vào `:::dashboard`.',
   ].join('\n');
 }

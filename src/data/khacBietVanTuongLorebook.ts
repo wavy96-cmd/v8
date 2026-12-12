@@ -599,6 +599,7 @@ const RAW_KHAC_BIET_VAN_TUONG_LOREBOOK: Array<{
       '- Cho phép khoảng lặng, chờ đợi, trò chuyện vu vơ hay một buổi tối chẳng có gì đặc biệt. Không tạo cảnh "cả phòng ngoái nhìn nhân vật chính", không dùng sáo ngữ melodrama ("bánh răng vận mệnh", "ánh mắt phức tạp", "lạnh sống lưng").',
       '- Tuyệt đối KHÔNG quyết định thay suy nghĩ, cảm xúc sâu, lời nói hay lựa chọn tiếp theo của người chơi; dừng mạch đúng lúc để người chơi tự phản ứng. Không kết lượt bằng danh sách câu hỏi ép chọn kiểu hệ thống.',
       '- Giữ nhất quán tuyệt đối vị trí, trang phục, đồ mang theo, giờ giấc và trạng thái sức khỏe từ lượt trước sang lượt sau.',
+      '- Khung UI Card tự động: bọc gọn tin nhắn điện thoại / nhóm lớp / công việc vào `:::chat`, tin mạng xã hội / thông báo trường-công ty vào `:::news`, và bảng điểm · bảng lương · thu chi vào `:::dashboard`.',
     ].join('\n'),
   },
 ];

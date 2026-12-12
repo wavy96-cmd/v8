@@ -88,12 +88,14 @@ import {
 } from '../types/ark';
 import {
   generateCultivationRankingsWithAi,
+  getMemorySessionKey,
   recalculateCultivationRankingsWithAi,
   resolveActiveSceneCharacters,
   resolveModelForTask,
   simulateTopNpcSparWithAi,
   stripStoryPlanningAndMeta,
   unlockRankingNpcIntelWithAi,
+  type MemoryBackfillProgress,
   type TurnSuggestionCategory,
   type TurnSuggestionItem,
 } from '../utils/api';
@@ -563,6 +565,9 @@ interface ChatViewProps {
     updater: (prev: ArkState) => ArkState,
     reason?: string,
   ) => void;
+  memoryBackfillProgress?: MemoryBackfillProgress | null;
+  onStartMemoryBackfill?: (options?: { forceOverwrite?: boolean }) => void;
+  onStopMemoryBackfill?: () => void;
 }
 
 export const ChatView = memo(function ChatView({
@@ -678,6 +683,9 @@ export const ChatView = memo(function ChatView({
   onUpdateShowbizPhone,
   onUpdateShowbizPhoneAiConfig,
   onApplyRootState,
+  memoryBackfillProgress = null,
+  onStartMemoryBackfill,
+  onStopMemoryBackfill,
 }: ChatViewProps) {
   const draftScopeKey = appState.activeStoryCompanionId || 'main';
   const submitLockRef = useRef<boolean>(false);
@@ -7151,6 +7159,8 @@ export const ChatView = memo(function ChatView({
           companionNpcs={npcs}
           characterStates={appState.memory?.characterStates}
           memoryEntries={appState.memory?.entries}
+          memoryConfig={memoryConfig}
+          memorySessionKey={getMemorySessionKey(appState)}
           turns={turns}
           currentPageIndex={safePage}
           sourcePageIndex={resolvedMvu.sourcePageIndex}
@@ -7158,6 +7168,10 @@ export const ChatView = memo(function ChatView({
           onInjectAction={handleInjectMvuAction}
           onUpdateSnapshot={handleUpdateMvuSnapshot}
           onUpdatePortrait={handleUpdateMvuPortrait}
+          onUpdateMemory={onUpdateMemory}
+          memoryBackfillProgress={memoryBackfillProgress}
+          onStartMemoryBackfill={onStartMemoryBackfill}
+          onStopMemoryBackfill={onStopMemoryBackfill}
         />
       )}
     </section>
