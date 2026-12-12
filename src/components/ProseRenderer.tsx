@@ -7,7 +7,7 @@ import {
 import { findMatchRanges } from '../utils/search';
 import { normalizeFootballLevelUpHud } from '../utils/footballMvuHelper';
 import {
-  sanitizeFateUiAndRawTokens,
+  sanitizeFateUiSpeakerTokens,
   stripHiddenMvuTags,
   stripHiddenSceneAuditTags,
 } from '../utils/saveParser';
@@ -272,7 +272,10 @@ function findUnclosedSpecialBlockEnd(
   isStreaming: boolean,
 ): number {
   if (kind === 'fate_ui') {
-    return candidate.length;
+    const parallelMatch = /(?:^|\n)[ \t]*(?:\*{0,2}\[\s*(?:Thế\s*giới\s*song\s*song|Sổ\s*tuyến\s*ẩn)[^\]]*\]|⛰️?\s*\[THÁI\s*SƠ|⚽?\s*\[EA\s*(?:SPORTS\s*)?FC\s*26|🎮\s*\[EIDOLON)/i.exec(
+      candidate,
+    );
+    return parallelMatch ? parallelMatch.index : candidate.length;
   }
 
   // Split into non-empty paragraphs keeping their exact start/end offsets
@@ -529,7 +532,7 @@ function parseProseBlocks(
   const unfencedInput = stripResidualFenceWrappers(hudSafeInput, isStreaming);
   const fateCleanInput = showRawTags
     ? unfencedInput
-    : sanitizeFateUiAndRawTokens(unfencedInput, { isStreaming });
+    : sanitizeFateUiSpeakerTokens(unfencedInput, { isStreaming });
   const normalizedInput = fateCleanInput
     .replace(
       /(?:`+|\*\*|__)\s*(?:<|&lt;|＜)\s*(\/?)\s*(?:parallel[\s_-]*world|wave[\s_-]*parallel)\b[^>&＞]*?(?:>|&gt;|＞)\s*(?:`+|\*\*|__)/gi,
@@ -572,6 +575,91 @@ function parseProseBlocks(
     }
   };
 
+  const pushPlainWithStandaloneContainers = (subChunk: string) => {
+    if (showRawTags || !subChunk.includes(':::')) {
+      pushPlainParagraphChunk(subChunk);
+      return;
+    }
+
+    const lines = subChunk.split('\n');
+    let plainBuf: string[] = [];
+    let containerType = '';
+    let containerLines: string[] = [];
+    let inContainer = false;
+
+    const openRe =
+      /^[ \t]*(?:`+|\*\*|__)?:::([a-zA-Z0-9_-]+)(?:[ \t]+(.*?))?(?:`+|\*\*|__)?[ \t]*$/;
+    const closeRe = /^[ \t]*(?:`+|\*\*|__)?:::[ \t]*$/;
+
+    const flushPlain = () => {
+      const joined = plainBuf.join('\n').trim();
+      plainBuf = [];
+      if (joined) pushPlainParagraphChunk(joined);
+    };
+
+    const flushContainer = (unclosed: boolean) => {
+      if (!inContainer) return;
+      const body = containerLines.join('\n').trim();
+      const type = containerType || 'card';
+      inContainer = false;
+      containerType = '';
+      containerLines = [];
+      if (body || unclosed) {
+        blocks.push({
+          kind: 'fate_ui',
+          text: `:::${type}\n${body}${unclosed ? '' : '\n:::'}`,
+          unclosed,
+        });
+      }
+    };
+
+    for (const line of lines) {
+      const openMatch = openRe.exec(line);
+      if (openMatch) {
+        flushPlain();
+        if (inContainer) flushContainer(false);
+        const type = openMatch[1];
+        const inlineRest = (openMatch[2] || '').trim();
+        if (inlineRest && /[ \t]*:::[ \t]*$/.test(inlineRest)) {
+          const singleBody = inlineRest.replace(/[ \t]*:::[ \t]*$/, '').trim();
+          if (singleBody) {
+            blocks.push({
+              kind: 'fate_ui',
+              text: `:::${type}\n${singleBody}\n:::`,
+              unclosed: false,
+            });
+          }
+          continue;
+        }
+        inContainer = true;
+        containerType = type;
+        if (inlineRest) containerLines.push(inlineRest);
+        continue;
+      }
+
+      if (inContainer) {
+        if (closeRe.test(line)) {
+          flushContainer(false);
+          continue;
+        }
+        if (PROSE_PARALLEL_BOUNDARY_RE.test(line)) {
+          flushContainer(false);
+          plainBuf.push(line);
+          continue;
+        }
+        containerLines.push(line);
+        continue;
+      }
+
+      plainBuf.push(line);
+    }
+
+    if (inContainer) {
+      flushContainer(isStreaming);
+    }
+    flushPlain();
+  };
+
   const pushProseChunk = (chunk: string) => {
     const cleanedChunk = chunk.replace(STRAY_PARALLEL_OR_MIND_TAG_RE, '');
     if (!showRawTags && /(?:Thế\s*giới\s*song\s*song|Sổ\s*tuyến\s*ẩn)/i.test(cleanedChunk)) {
@@ -583,7 +671,7 @@ function parseProseBlocks(
       const flushPlainBuf = () => {
         const joined = plainBuf.join('\n').trim();
         plainBuf = [];
-        if (joined) pushPlainParagraphChunk(joined);
+        if (joined) pushPlainWithStandaloneContainers(joined);
       };
 
       const flushParallelBuf = () => {
@@ -612,7 +700,7 @@ function parseProseBlocks(
           continue;
         }
         if (inParallel) {
-          if (PROSE_PARALLEL_BOUNDARY_RE.test(line)) {
+          if (PROSE_PARALLEL_BOUNDARY_RE.test(line) || /^[ \t]*:::[a-zA-Z0-9_-]+/.test(line)) {
             flushParallelBuf();
             plainBuf.push(line);
             continue;
@@ -636,7 +724,7 @@ function parseProseBlocks(
       return;
     }
 
-    pushPlainParagraphChunk(cleanedChunk);
+    pushPlainWithStandaloneContainers(cleanedChunk);
   };
 
   const openTagRe =

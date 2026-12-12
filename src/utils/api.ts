@@ -199,7 +199,7 @@ import {
   isEnglishThinkingHeadingLine,
   repairTruncatedJson,
   sanitizeCompletedStoryResponse,
-  sanitizeFateUiAndRawTokens,
+  stripFateUiContainerMarkers,
   splitNarrativeAndMeta,
   stripHiddenSceneAuditTags,
 } from './saveParser';
@@ -4167,10 +4167,10 @@ export function buildMessagesPayload(
     ].join('\n'),
   });
 
-  // Mandatory anti-raw-tag display rule sent on EVERY turn (overrides any Preset/Lorebook <fate_ui> / :::type / {Cao|} syntax)
+  // Guided UI frame rule sent on every turn (supports :::dashboard frames without raw {Cao|}/{Thang|} tokens)
   msgs.push({
     role: 'system',
-    content: buildNoRawFormattingTagsRuleBlock(),
+    content: buildFateUiDisplayFrameRuleBlock(),
   });
 
   // 4-BAR LYRIC PACING HARD LOCK — MUST BE AT THE VERY END OF SYSTEM PROMPT
@@ -4819,12 +4819,11 @@ function buildEidolonNoAutoCurrencyConversionRule(): string {
   ].join('\n');
 }
 
-function buildNoRawFormattingTagsRuleBlock(): string {
+function buildFateUiDisplayFrameRuleBlock(): string {
   return [
-    '[QUY TẮC ĐỊNH DẠNG HIỂN THỊ — CẤM THẺ THÔ]',
-    '- TUYỆT ĐỐI KHÔNG xuất các thẻ kỹ thuật như `<fate_ui>`, `</fate_ui>`, `:::dashboard`, `:::zhagao`, `:::thangyuan` hoặc các biến token dạng `{Cao|}`, `{Thang|}` ra văn bản.',
-    '- Mọi bảng biểu, thông số hậu đài hoặc khung thông báo hệ thống phải trình bày bằng bảng Markdown chuẩn hoặc Blockquote (`>`).',
-    '- Khi nhân vật hoặc trợ lý phát ngôn, viết lời thoại trực tiếp bằng tiếng Việt tự nhiên, không chèn ký tự điều khiển ở đầu câu.',
+    '[QUY TẮC HIỂN THỊ KHUNG GIAO DIỆN]',
+    '- Khi cần hiển thị khung chat Trợ lý Bánh Rán, thông báo hệ thống hoặc bảng thông số hậu đài của Preset, hãy bọc gọn nội dung trong khối `:::dashboard` ... `:::` (hoặc Blockquote `>`).',
+    '- Trong lời thoại của trợ lý/nhân vật, dùng trực tiếp tên **Bánh Rán:** hoặc **Thang Viên:**, tuyệt đối không xuất các ký tự biến thô như `{Cao|}` hay `{Thang|}`.',
   ].join('\n');
 }
 
@@ -5014,7 +5013,7 @@ function buildContinueFragmentMessages(
       ? ['', buildFourBarLyricPacingBlock(detectSongLyricsCue(curTurn?.user || '', false))]
       : []),
     '',
-    buildNoRawFormattingTagsRuleBlock(),
+    buildFateUiDisplayFrameRuleBlock(),
   ]
     .filter(Boolean)
     .join('\n');
@@ -5327,7 +5326,7 @@ function buildSeamlessAutoResumeMessages(options: {
       ? `${keepExpandedResumeDepth ? '4' : '3'}. Sau khi hoàn tất trọn vẹn chính văn (hoặc đóng phần thẻ đang dở), BẮT BUỘC ${missingTags.join(' rồi ')} và DỪNG NGAY lập tức.`
       : `${keepExpandedResumeDepth ? '4' : '3'}. Hoàn tất trọn vẹn phần kết của lượt truyện rồi DỪNG NGAY lập tức.`,
     '',
-    buildNoRawFormattingTagsRuleBlock(),
+    buildFateUiDisplayFrameRuleBlock(),
   ];
 
   // If <UpdateVariable> or <mvu_state> is still missing, attach the MVU directive so the schema stays 100% accurate
@@ -14062,7 +14061,7 @@ function trimToCleanSentence(text: string | undefined | null, maxLen: number): s
 }
 
 export function stripStoryPlanningAndMeta(raw: string): string {
-  let txt = sanitizeFateUiAndRawTokens(
+  let txt = stripFateUiContainerMarkers(
     stripHiddenSceneAuditTags(String(raw || '')),
   );
   if (!txt.trim()) return '';

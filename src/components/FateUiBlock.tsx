@@ -1,4 +1,4 @@
-import { memo, useMemo } from 'react';
+import React, { memo, useMemo } from 'react';
 import {
   Award,
   Bell,
@@ -110,62 +110,330 @@ function pickMeta(meta: Record<string, string>, keys: string[]): string {
 function getModuleHeaderInfo(type: string): {
   label: string;
   accent: string;
+  borderAccent: string;
   Icon: typeof MessageSquare;
 } {
   switch (type) {
     case 'wechat':
-      return { label: 'WeChat · Tin nhắn', accent: 'text-emerald-300', Icon: MessageCircle };
+      return {
+        label: 'WeChat · Tin nhắn',
+        accent: 'text-emerald-300',
+        borderAccent: 'border-l-4 border-l-emerald-400',
+        Icon: MessageCircle,
+      };
     case 'qq':
-      return { label: 'QQ · Trò chuyện', accent: 'text-sky-300', Icon: MessageSquare };
+      return {
+        label: 'QQ · Trò chuyện',
+        accent: 'text-sky-300',
+        borderAccent: 'border-l-4 border-l-sky-400',
+        Icon: MessageSquare,
+      };
     case 'sms':
-      return { label: 'Tin nhắn SMS', accent: 'text-cyan-300', Icon: MessageSquare };
+      return {
+        label: 'Tin nhắn SMS',
+        accent: 'text-cyan-300',
+        borderAccent: 'border-l-4 border-l-cyan-400',
+        Icon: MessageSquare,
+      };
     case 'call':
-      return { label: 'Cuộc gọi điện thoại', accent: 'text-emerald-300', Icon: Phone };
+      return {
+        label: 'Cuộc gọi điện thoại',
+        accent: 'text-emerald-300',
+        borderAccent: 'border-l-4 border-l-emerald-400',
+        Icon: Phone,
+      };
     case 'email':
-      return { label: 'Hộp thư điện tử', accent: 'text-indigo-300', Icon: Mail };
+      return {
+        label: 'Hộp thư điện tử',
+        accent: 'text-indigo-300',
+        borderAccent: 'border-l-4 border-l-indigo-400',
+        Icon: Mail,
+      };
     case 'notification':
-      return { label: 'Thông báo hệ thống', accent: 'text-amber-300', Icon: Bell };
+      return {
+        label: 'Thông báo hệ thống',
+        accent: 'text-amber-300',
+        borderAccent: 'border-l-4 border-l-amber-400',
+        Icon: Bell,
+      };
     case 'moments':
-      return { label: 'WeChat Moments', accent: 'text-emerald-300', Icon: Heart };
+      return {
+        label: 'WeChat Moments',
+        accent: 'text-emerald-300',
+        borderAccent: 'border-l-4 border-l-emerald-400',
+        Icon: Heart,
+      };
     case 'qzone':
-      return { label: 'QQ Zone', accent: 'text-sky-300', Icon: Heart };
+      return {
+        label: 'QQ Zone',
+        accent: 'text-sky-300',
+        borderAccent: 'border-l-4 border-l-sky-400',
+        Icon: Heart,
+      };
     case 'weibo':
-      return { label: 'Weibo · Mạng xã hội', accent: 'text-orange-300', Icon: Flame };
+      return {
+        label: 'Weibo · Mạng xã hội',
+        accent: 'text-orange-300',
+        borderAccent: 'border-l-4 border-l-orange-400',
+        Icon: Flame,
+      };
     case 'trending':
-      return { label: 'Bảng Hot Search', accent: 'text-rose-300', Icon: Flame };
+      return {
+        label: 'Bảng Hot Search',
+        accent: 'text-rose-300',
+        borderAccent: 'border-l-4 border-l-rose-400',
+        Icon: Flame,
+      };
     case 'forum':
-      return { label: 'Diễn đàn / Thảo luận', accent: 'text-violet-300', Icon: Users };
+      return {
+        label: 'Diễn đàn / Thảo luận',
+        accent: 'text-violet-300',
+        borderAccent: 'border-l-4 border-l-violet-400',
+        Icon: Users,
+      };
     case 'newspaper':
-      return { label: 'Báo chí', accent: 'text-stone-200', Icon: Newspaper };
+      return {
+        label: 'Báo chí',
+        accent: 'text-stone-200',
+        borderAccent: 'border-l-4 border-l-stone-300',
+        Icon: Newspaper,
+      };
     case 'news':
-      return { label: 'Bản tin', accent: 'text-sky-300', Icon: Newspaper };
+      return {
+        label: 'Bản tin',
+        accent: 'text-sky-300',
+        borderAccent: 'border-l-4 border-l-sky-400',
+        Icon: Newspaper,
+      };
     case 'breaking':
-      return { label: 'TIN KHẨN · BREAKING', accent: 'text-rose-300', Icon: Newspaper };
+      return {
+        label: 'TIN KHẨN · BREAKING',
+        accent: 'text-rose-300',
+        borderAccent: 'border-l-4 border-l-rose-400',
+        Icon: Newspaper,
+      };
     case 'schedule':
-      return { label: 'Thời khóa biểu', accent: 'text-sky-300', Icon: CalendarDays };
+      return {
+        label: 'Thời khóa biểu',
+        accent: 'text-sky-300',
+        borderAccent: 'border-l-4 border-l-sky-400',
+        Icon: CalendarDays,
+      };
     case 'grade':
-      return { label: 'Bảng điểm học tập', accent: 'text-emerald-300', Icon: Award };
+      return {
+        label: 'Bảng điểm học tập',
+        accent: 'text-emerald-300',
+        borderAccent: 'border-l-4 border-l-emerald-400',
+        Icon: Award,
+      };
     case 'medical':
-      return { label: 'Phiếu khám y tế', accent: 'text-teal-300', Icon: Stethoscope };
+      return {
+        label: 'Phiếu khám y tế',
+        accent: 'text-teal-300',
+        borderAccent: 'border-l-4 border-l-teal-400',
+        Icon: Stethoscope,
+      };
     case 'order':
-      return { label: 'Đơn hàng / Hóa đơn', accent: 'text-amber-300', Icon: Receipt };
+      return {
+        label: 'Đơn hàng / Hóa đơn',
+        accent: 'text-amber-300',
+        borderAccent: 'border-l-4 border-l-amber-400',
+        Icon: Receipt,
+      };
     case 'meeting':
-      return { label: 'Biên bản / Lịch họp', accent: 'text-indigo-300', Icon: Users };
+      return {
+        label: 'Biên bản / Lịch họp',
+        accent: 'text-indigo-300',
+        borderAccent: 'border-l-4 border-l-indigo-400',
+        Icon: Users,
+      };
     case 'zhagao':
-      return { label: 'Trợ lý Bánh Rán (炸糕)', accent: 'text-amber-300', Icon: MessageCircle };
+      return {
+        label: 'Trợ lý Bánh Rán (炸糕)',
+        accent: 'text-amber-300',
+        borderAccent: 'border-l-4 border-l-amber-400',
+        Icon: MessageCircle,
+      };
     case 'tangyuan':
-      return { label: 'Trợ lý Thang Viên (汤圆)', accent: 'text-purple-300', Icon: MessageCircle };
+    case 'thangyuan':
+      return {
+        label: 'Trợ lý Thang Viên (汤圆)',
+        accent: 'text-violet-300',
+        borderAccent: 'border-l-4 border-l-violet-400',
+        Icon: MessageCircle,
+      };
     case 'bank':
-      return { label: 'Biến động Số dư Ngân hàng', accent: 'text-emerald-300', Icon: Receipt };
+      return {
+        label: 'Biến động Số dư Ngân hàng',
+        accent: 'text-emerald-300',
+        borderAccent: 'border-l-4 border-l-emerald-400',
+        Icon: Receipt,
+      };
     case 'dashboard':
-      return { label: 'Hậu đài Tác giả · Số liệu', accent: 'text-sky-300', Icon: Award };
+      return {
+        label: 'Hậu đài Tác giả · Số liệu',
+        accent: 'text-teal-300',
+        borderAccent: 'border-l-4 border-l-teal-400',
+        Icon: Award,
+      };
     case 'contract':
-      return { label: 'Hợp đồng / Cam kết', accent: 'text-amber-200', Icon: FileSignature };
+      return {
+        label: 'Hợp đồng / Cam kết',
+        accent: 'text-amber-200',
+        borderAccent: 'border-l-4 border-l-amber-400',
+        Icon: FileSignature,
+      };
     case 'document':
-      return { label: 'Văn bản chính thức', accent: 'text-slate-200', Icon: FileText };
+      return {
+        label: 'Văn bản chính thức',
+        accent: 'text-slate-200',
+        borderAccent: 'border-l-4 border-l-cyan-400',
+        Icon: FileText,
+      };
     default:
-      return { label: type.toUpperCase(), accent: 'text-sky-300', Icon: FileText };
+      return {
+        label: type.toUpperCase(),
+        accent: 'text-cyan-300',
+        borderAccent: 'border-l-4 border-l-cyan-400',
+        Icon: FileText,
+      };
   }
+}
+
+function renderInlineFormattedText(text: string): React.ReactNode {
+  const tokenRe = /(\*\*[^*\n]+\*\*|\*(?!\s)[^*\n]+?(?<!\s)\*)/g;
+  const parts: React.ReactNode[] = [];
+  let lastIdx = 0;
+  let m: RegExpExecArray | null;
+  let k = 0;
+  while ((m = tokenRe.exec(text)) !== null) {
+    if (m.index > lastIdx) {
+      parts.push(text.slice(lastIdx, m.index));
+    }
+    const tok = m[0];
+    if (tok.startsWith('**') && tok.endsWith('**') && tok.length > 4) {
+      parts.push(
+        <strong key={`fb-${k++}`} className="font-semibold text-white">
+          {tok.slice(2, -2)}
+        </strong>,
+      );
+    } else if (tok.startsWith('*') && tok.endsWith('*') && tok.length > 2) {
+      parts.push(
+        <em key={`fi-${k++}`} className="italic text-sky-200/90">
+          {tok.slice(1, -1)}
+        </em>,
+      );
+    } else {
+      parts.push(tok);
+    }
+    lastIdx = tokenRe.lastIndex;
+  }
+  if (lastIdx < text.length) {
+    parts.push(text.slice(lastIdx));
+  }
+  return parts.length > 0 ? parts : text;
+}
+
+function isMarkdownTableRow(line: string): boolean {
+  const trimmed = line.trim();
+  return trimmed.includes('|') && /^\|?[^|]+\|/.test(trimmed);
+}
+
+function isMarkdownTableSeparator(line: string): boolean {
+  const trimmed = line.trim().replace(/^\|/, '').replace(/\|$/, '');
+  if (!trimmed) return false;
+  return trimmed
+    .split('|')
+    .every((cell) => /^:?-{2,}:?$/.test(cell.trim()));
+}
+
+function parseTableCells(line: string): string[] {
+  return line
+    .trim()
+    .replace(/^\|/, '')
+    .replace(/\|$/, '')
+    .split('|')
+    .map((c) => c.trim());
+}
+
+function PlainLinesContent({
+  lines,
+  compact = false,
+}: {
+  lines: string[];
+  compact?: boolean;
+}) {
+  if (!lines.length) return null;
+  const segments: Array<
+    | { kind: 'line'; text: string }
+    | { kind: 'table'; headers: string[]; rows: string[][] }
+  > = [];
+
+  let i = 0;
+  while (i < lines.length) {
+    if (
+      i + 1 < lines.length &&
+      isMarkdownTableRow(lines[i]) &&
+      isMarkdownTableSeparator(lines[i + 1])
+    ) {
+      const headers = parseTableCells(lines[i]);
+      const tableRows: string[][] = [];
+      i += 2;
+      while (i < lines.length && isMarkdownTableRow(lines[i])) {
+        if (!isMarkdownTableSeparator(lines[i])) {
+          tableRows.push(parseTableCells(lines[i]));
+        }
+        i += 1;
+      }
+      segments.push({ kind: 'table', headers, rows: tableRows });
+      continue;
+    }
+    segments.push({ kind: 'line', text: lines[i] });
+    i += 1;
+  }
+
+  return (
+    <div className={compact ? 'space-y-1.5 text-xs' : 'space-y-1.5 text-xs leading-relaxed text-slate-200'}>
+      {segments.map((seg, idx) => {
+        if (seg.kind === 'table') {
+          return (
+            <div
+              key={`tbl-${idx}`}
+              className="my-1.5 overflow-x-auto rounded-lg border border-white/[0.08] bg-white/[0.02]"
+            >
+              <table className="w-full border-collapse text-left text-[11.5px]">
+                <thead>
+                  <tr className="border-b border-white/[0.08] bg-white/[0.04] text-teal-200">
+                    {seg.headers.map((h, hi) => (
+                      <th key={hi} className="px-2.5 py-1.5 font-semibold">
+                        {renderInlineFormattedText(h)}
+                      </th>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-white/[0.05]">
+                  {seg.rows.map((row, ri) => (
+                    <tr key={ri}>
+                      {row.map((cell, ci) => (
+                        <td key={ci} className="px-2.5 py-1.5 text-slate-200 tabular-nums">
+                          {renderInlineFormattedText(cell)}
+                        </td>
+                      ))}
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          );
+        }
+        return (
+          <p key={`pl-${idx}`} className="leading-relaxed text-slate-200 whitespace-pre-wrap">
+            {renderInlineFormattedText(seg.text)}
+          </p>
+        );
+      })}
+    </div>
+  );
 }
 
 function ChatModuleBody({ mod }: { mod: ParsedFateModule }) {
@@ -244,16 +512,12 @@ function ChatModuleBody({ mod }: { mod: ParsedFateModule }) {
                   : 'rounded-tl-sm bg-white/[0.06] text-slate-100 ring-1 ring-inset ring-white/[0.08]'
               }`}
             >
-              {text}
+              {renderInlineFormattedText(text)}
             </div>
           </div>
         );
       })}
-      {mod.plainLines.map((ln, idx) => (
-        <div key={`p-${idx}`} className="text-xs leading-relaxed text-slate-300">
-          {ln}
-        </div>
-      ))}
+      <PlainLinesContent lines={mod.plainLines} compact />
     </div>
   );
 }
@@ -318,11 +582,11 @@ function TrendingOrTableBody({ mod }: { mod: ParsedFateModule }) {
           </div>
         );
       })}
-      {mod.plainLines.map((ln, idx) => (
-        <div key={`p-${idx}`} className="py-1.5 text-xs leading-relaxed text-slate-300">
-          {ln}
+      {mod.plainLines.length > 0 && (
+        <div className={mod.rows.length > 0 ? 'pt-2' : ''}>
+          <PlainLinesContent lines={mod.plainLines} compact />
         </div>
-      ))}
+      )}
     </div>
   );
 }
@@ -386,13 +650,7 @@ function SocialModuleBody({ mod }: { mod: ParsedFateModule }) {
 function GenericCardBody({ mod }: { mod: ParsedFateModule }) {
   return (
     <div className="space-y-2 text-xs">
-      {mod.plainLines.length > 0 && (
-        <div className="space-y-1.5 leading-relaxed text-slate-100 whitespace-pre-wrap">
-          {mod.plainLines.map((ln, idx) => (
-            <p key={idx}>{ln}</p>
-          ))}
-        </div>
-      )}
+      <PlainLinesContent lines={mod.plainLines} />
       {mod.rows.length > 0 && (
         <div className="divide-y divide-white/[0.06] border-t border-white/[0.06] pt-1">
           {mod.rows.map((row, idx) => (
@@ -435,7 +693,7 @@ export const FateUiBlock = memo(function FateUiBlock({
   return (
     <div className="my-3 space-y-2.5">
       {modules.map((mod, idx) => {
-        const { label, accent, Icon } = getModuleHeaderInfo(mod.type);
+        const { label, accent, borderAccent, Icon } = getModuleHeaderInfo(mod.type);
         const title = pickMeta(mod.meta, [
           'Tiêu đề',
           'Title',
@@ -472,7 +730,8 @@ export const FateUiBlock = memo(function FateUiBlock({
           mod.type === 'qq' ||
           mod.type === 'sms' ||
           mod.type === 'zhagao' ||
-          mod.type === 'tangyuan';
+          mod.type === 'tangyuan' ||
+          mod.type === 'thangyuan';
         const isSocial =
           mod.type === 'moments' ||
           mod.type === 'qzone' ||
@@ -489,7 +748,7 @@ export const FateUiBlock = memo(function FateUiBlock({
         return (
           <div
             key={`${mod.type}-${idx}`}
-            className={`overflow-hidden rounded-xl bg-[#0c1324]/95 ring-1 ring-inset ${
+            className={`overflow-hidden rounded-xl bg-[#0c1324]/92 ring-1 ring-inset ${borderAccent} ${
               isBreaking ? 'ring-rose-400/45' : 'ring-white/[0.11]'
             }`}
           >

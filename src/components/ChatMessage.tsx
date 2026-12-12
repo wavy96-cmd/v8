@@ -25,7 +25,7 @@ import {
 import { useResolvedMediaUrl } from '../hooks/useResolvedMediaUrl';
 import {
   parseStoryTurnStream,
-  sanitizeFateUiAndRawTokens,
+  sanitizeFateUiSpeakerTokens,
   stripHiddenSceneAuditTags,
 } from '../utils/saveParser';
 import { StoryBeatImageCard } from './StoryBeatImageCard';
@@ -645,7 +645,168 @@ function formatInlineHtml(
   return html;
 }
 
-function compileStoryTextToHtml(
+const FATE_UI_OPEN_LINE_RE = /^<fate_ui\b[^>]*>$/i;
+const FATE_UI_CLOSE_LINE_RE = /^<\/fate_ui\s*>$/i;
+const TRIPLE_COLON_OPEN_LINE_RE = /^:::([a-zA-Z0-9_-]+)$/;
+const TRIPLE_COLON_CLOSE_LINE_RE = /^:::\s*$/;
+const FATE_UI_META_BRACKET_RE =
+  /^\[([^\]|\r\n]{1,32})\|([^\]\r\n]{1,180})\]$/;
+
+function getFateUiCardTheme(
+  rawType: string,
+  bodyLines: string[],
+): {
+  icon: string;
+  label: string;
+  cardClass: string;
+  headerClass: string;
+} {
+  let t = (rawType || 'fate_ui').trim().toLowerCase();
+  if (t === 'fate_ui' || t === 'card') {
+    const sample = bodyLines.slice(0, 4).join('\n');
+    if (/\*\*Bánh Rán:\*\*/i.test(sample)) t = 'zhagao';
+    else if (/\*\*Thang Viên:\*\*/i.test(sample)) t = 'thangyuan';
+  }
+
+  switch (t) {
+    case 'zhagao':
+    case 'cao':
+    case 'banh_ran':
+      return {
+        icon: '🥐',
+        label: 'Trợ lý Bánh Rán',
+        cardClass:
+          'my-3.5 overflow-hidden rounded-xl border border-amber-400/22 border-l-4 border-l-amber-400 bg-[#151726]/92 shadow-sm',
+        headerClass:
+          'flex flex-wrap items-center justify-between gap-2 border-b border-amber-400/15 bg-amber-500/[0.07] px-3.5 py-2 text-[11.5px] font-bold tracking-wide text-amber-300',
+      };
+    case 'thangyuan':
+    case 'tangyuan':
+    case 'thang':
+    case 'thang_vien':
+      return {
+        icon: '🍡',
+        label: 'Trợ lý Thang Viên',
+        cardClass:
+          'my-3.5 overflow-hidden rounded-xl border border-violet-400/22 border-l-4 border-l-violet-400 bg-[#141528]/92 shadow-sm',
+        headerClass:
+          'flex flex-wrap items-center justify-between gap-2 border-b border-violet-400/15 bg-violet-500/[0.07] px-3.5 py-2 text-[11.5px] font-bold tracking-wide text-violet-300',
+      };
+    case 'dashboard':
+    case 'stats':
+    case 'analytics':
+    case 'backend':
+    case 'hau_dai':
+      return {
+        icon: '📊',
+        label: 'Hậu Đài & Thông Số',
+        cardClass:
+          'my-3.5 overflow-hidden rounded-xl border border-teal-400/22 border-l-4 border-l-teal-400 bg-[#0d1927]/92 shadow-sm',
+        headerClass:
+          'flex flex-wrap items-center justify-between gap-2 border-b border-teal-400/15 bg-teal-500/[0.07] px-3.5 py-2 text-[11.5px] font-bold tracking-wide text-teal-300',
+      };
+    case 'wechat':
+    case 'bank':
+      return {
+        icon: t === 'bank' ? '🏦' : '💬',
+        label: t === 'bank' ? 'Biến Động Tài Khoản' : 'WeChat',
+        cardClass:
+          'my-3.5 overflow-hidden rounded-xl border border-emerald-400/22 border-l-4 border-l-emerald-400 bg-[#0c1b20]/92 shadow-sm',
+        headerClass:
+          'flex flex-wrap items-center justify-between gap-2 border-b border-emerald-400/15 bg-emerald-500/[0.07] px-3.5 py-2 text-[11.5px] font-bold tracking-wide text-emerald-300',
+      };
+    case 'notification':
+    case 'system':
+    case 'alert':
+    case 'notice':
+    case 'contract':
+    case 'document':
+      return {
+        icon: t === 'contract' || t === 'document' ? '📜' : '🔔',
+        label:
+          t === 'contract'
+            ? 'Hợp Đồng & Cam Kết'
+            : t === 'document'
+              ? 'Văn Bản Hệ Thống'
+              : 'Thông Báo Hệ Thống',
+        cardClass:
+          'my-3.5 overflow-hidden rounded-xl border border-amber-400/22 border-l-4 border-l-amber-400 bg-[#161724]/92 shadow-sm',
+        headerClass:
+          'flex flex-wrap items-center justify-between gap-2 border-b border-amber-400/15 bg-amber-500/[0.07] px-3.5 py-2 text-[11.5px] font-bold tracking-wide text-amber-300',
+      };
+    case 'weibo':
+    case 'trending':
+    case 'breaking':
+      return {
+        icon: t === 'breaking' ? '🚨' : '🔥',
+        label:
+          t === 'breaking'
+            ? 'TIN KHẨN'
+            : t === 'trending'
+              ? 'Bảng Hot Search'
+              : 'Weibo · Tin Nóng',
+        cardClass:
+          'my-3.5 overflow-hidden rounded-xl border border-orange-400/24 border-l-4 border-l-orange-400 bg-[#191522]/92 shadow-sm',
+        headerClass:
+          'flex flex-wrap items-center justify-between gap-2 border-b border-orange-400/15 bg-orange-500/[0.07] px-3.5 py-2 text-[11.5px] font-bold tracking-wide text-orange-300',
+      };
+    case 'forum':
+    case 'lkn':
+    case 'long_khong':
+      return {
+        icon: '🗣️',
+        label: 'Diễn Đàn Độc Giả',
+        cardClass:
+          'my-3.5 overflow-hidden rounded-xl border border-cyan-400/22 border-l-4 border-l-cyan-400 bg-[#0d1927]/92 shadow-sm',
+        headerClass:
+          'flex flex-wrap items-center justify-between gap-2 border-b border-cyan-400/15 bg-cyan-500/[0.07] px-3.5 py-2 text-[11.5px] font-bold tracking-wide text-cyan-300',
+      };
+    case 'qq':
+    case 'sms':
+    case 'call':
+    case 'email':
+      return {
+        icon: '📱',
+        label: 'Tin Nhắn & Liên Lạc',
+        cardClass:
+          'my-3.5 overflow-hidden rounded-xl border border-sky-400/22 border-l-4 border-l-sky-400 bg-[#0d1728]/92 shadow-sm',
+        headerClass:
+          'flex flex-wrap items-center justify-between gap-2 border-b border-sky-400/15 bg-sky-500/[0.07] px-3.5 py-2 text-[11.5px] font-bold tracking-wide text-sky-300',
+      };
+    default:
+      return {
+        icon: '✨',
+        label:
+          t && t !== 'fate_ui' && t !== 'card'
+            ? t.toUpperCase()
+            : 'Khung Giao Diện',
+        cardClass:
+          'my-3.5 overflow-hidden rounded-xl border border-teal-400/22 border-l-4 border-l-teal-400 bg-[#0e1828]/92 shadow-sm',
+        headerClass:
+          'flex flex-wrap items-center justify-between gap-2 border-b border-teal-400/15 bg-teal-500/[0.07] px-3.5 py-2 text-[11.5px] font-bold tracking-wide text-teal-300',
+      };
+  }
+}
+
+function normalizeFateUiLineBoundaries(input: string): string {
+  let out = input;
+  if (/<\/?fate_ui\b/i.test(out)) {
+    out = out
+      .replace(/(<fate_ui\b[^>]*>)/gi, '\n$1\n')
+      .replace(/(<\/fate_ui\s*>)/gi, '\n$1\n');
+  }
+  if (out.includes(':::')) {
+    out = out
+      .replace(/([^\n])[ \t]*(:::[a-zA-Z0-9_-]+)/g, '$1\n$2')
+      .replace(/^([ \t]*:::[a-zA-Z0-9_-]+)[ \t]+(.+)$/gm, '$1\n$2')
+      .replace(/^(.+?)[ \t]*:::[ \t]*$/gm, (_m, before: string) =>
+        before.trim() ? `${before}\n:::` : ':::',
+      );
+  }
+  return out;
+}
+
+export function compileStoryTextToHtml(
   rawText: string,
   options: {
     showRawTags?: boolean;
@@ -660,7 +821,7 @@ function compileStoryTextToHtml(
   const useCache = options.useCache !== false;
   const text = showRawTags
     ? rawAuditStripped
-    : sanitizeFateUiAndRawTokens(rawAuditStripped, {
+    : sanitizeFateUiSpeakerTokens(rawAuditStripped, {
         isStreaming: !useCache,
       });
   const query = (options.highlightQuery || '').trim();
@@ -699,11 +860,13 @@ function compileStoryTextToHtml(
     }
     compiled = `<pre class="whitespace-pre-wrap break-words [overflow-wrap:anywhere] font-mono text-[12.5px] leading-relaxed text-slate-300">${escaped}</pre>`;
   } else {
-    const normalizedForInlineMind = /<(?:\/?(?:wave_mind|inner_thought))\b/i.test(text)
-      ? text
-          .replace(/(<(?:wave_mind|inner_thought)\b[^>]*>)/gi, '\n$1\n')
-          .replace(/(<\/(?:wave_mind|inner_thought)\s*>)/gi, '\n$1\n')
-      : text;
+    const normalizedForBlocks = normalizeFateUiLineBoundaries(
+      /<(?:\/?(?:wave_mind|inner_thought))\b/i.test(text)
+        ? text
+            .replace(/(<(?:wave_mind|inner_thought)\b[^>]*>)/gi, '\n$1\n')
+            .replace(/(<\/(?:wave_mind|inner_thought)\s*>)/gi, '\n$1\n')
+        : text,
+    );
     const renderInlineMindHtml = (bodyLines: string[]): string => {
       const cleanedLines = bodyLines.map((l) => l.trim()).filter(Boolean);
       if (cleanedLines.length === 0) return '';
@@ -746,350 +909,526 @@ function compileStoryTextToHtml(
       return `<details class="my-3.5 overflow-hidden rounded-xl border border-emerald-400/20 bg-[#0d1626]/85 shadow-sm"${hasSearchMatch ? ' open' : ''}><summary class="flex cursor-pointer list-none items-center justify-between gap-2 px-3 py-2 text-xs select-none hover:bg-white/[0.04] [&::-webkit-details-marker]:hidden"><div class="min-w-0 flex-1 truncate"><span class="font-semibold text-emerald-300">${escapeHtml(title)}</span>${summaryHtml}</div><span class="shrink-0 text-[10.5px] font-normal text-slate-400">[Chạm để mở / thu gọn]</span></summary><div class="space-y-1 border-t border-emerald-400/15 bg-[#0a111f]/75 px-3 py-2.5 text-[12.5px] leading-[1.65] text-slate-200 tabular-nums sm:px-3.5 sm:text-[13.5px]">${bodyHtml}</div></details>`;
     };
 
-    const lines = normalizedForInlineMind.split(/\r?\n/);
-    const chunks: string[] = [];
-    let i = 0;
+    const renderFateUiCardHtml = (
+      containerType: string,
+      rawCardLines: string[],
+    ): string => {
+      const theme = getFateUiCardTheme(containerType, rawCardLines);
+      let headerSubtitle = '';
+      const extraMetaPairs: Array<{ k: string; v: string }> = [];
+      const contentLines: string[] = [];
 
-    while (i < lines.length) {
-      const line = lines[i];
-      const trimmed = line.trim();
-
-      if (!trimmed) {
-        i += 1;
-        continue;
-      }
-
-      // Inline Tiếng lòng XML block (<wave_mind>...</wave_mind> or <inner_thought>...</inner_thought>)
-      if (/^<(?:wave_mind|inner_thought)\b[^>]*>$/i.test(trimmed)) {
-        const mindLines: string[] = [];
-        i += 1;
-        while (
-          i < lines.length &&
-          !/^<\/(?:wave_mind|inner_thought)\s*>$/i.test(lines[i].trim())
-        ) {
-          mindLines.push(lines[i]);
-          i += 1;
-        }
-        if (i < lines.length) i += 1;
-        const mindHtml = renderInlineMindHtml(mindLines);
-        if (mindHtml) chunks.push(mindHtml);
-        continue;
-      }
-      if (/^<\/(?:wave_mind|inner_thought)\s*>$/i.test(trimmed)) {
-        i += 1;
-        continue;
-      }
-
-      // Inline bracketed [Tiếng lòng] block placed right inside the narrative
-      const inlineMindHeaderMatch = INNER_THOUGHT_HEADER_RE.exec(line);
-      if (inlineMindHeaderMatch) {
-        const mindLines: string[] = [];
-        const restOnHeader = (inlineMindHeaderMatch[1] || '').trim();
-        if (restOnHeader) mindLines.push(restOnHeader);
-        i += 1;
-        // Skip at most one blank line right below header if body starts on next line
-        if (mindLines.length === 0 && i < lines.length && !lines[i].trim()) {
-          i += 1;
-        }
-        while (i < lines.length) {
-          const nextTrimmed = lines[i].trim();
-          if (!nextTrimmed) {
-            if (mindLines.length > 0) break;
-            i += 1;
-            continue;
-          }
-          if (
-            HUD_OR_BLOCK_BOUNDARY_RE.test(lines[i]) ||
-            INNER_THOUGHT_HEADER_RE.test(lines[i]) ||
-            PARALLEL_WORLD_HEADER_RE.test(lines[i]) ||
-            HEADING_RE.test(lines[i]) ||
-            HORIZONTAL_RULE_RE.test(nextTrimmed)
-          ) {
-            break;
-          }
-          mindLines.push(lines[i]);
-          i += 1;
-        }
-        const mindHtml = renderInlineMindHtml(mindLines);
-        if (mindHtml) chunks.push(mindHtml);
-        continue;
-      }
-
-      // Fenced code / RPG stat block
-      if (trimmed.startsWith('```')) {
-        const codeLines: string[] = [];
-        i += 1;
-        while (i < lines.length && !lines[i].trim().startsWith('```')) {
-          codeLines.push(lines[i]);
-          i += 1;
-        }
-        if (i < lines.length) i += 1;
-        const nonEmptyCodeLines = codeLines.filter((cl) => cl.trim().length > 0);
-        const hudRatio =
-          nonEmptyCodeLines.length > 0
-            ? nonEmptyCodeLines.filter((cl) => isHudClusterLine(cl)).length /
-              nonEmptyCodeLines.length
-            : 0;
+      for (const ln of rawCardLines) {
+        const lt = ln.trim();
         if (
-          nonEmptyCodeLines.length >= 3 &&
-          (HUD_BLOCK_HEADER_RE.test(nonEmptyCodeLines[0].trim()) || hudRatio >= 0.65)
+          FATE_UI_OPEN_LINE_RE.test(lt) ||
+          FATE_UI_CLOSE_LINE_RE.test(lt) ||
+          TRIPLE_COLON_CLOSE_LINE_RE.test(lt) ||
+          TRIPLE_COLON_OPEN_LINE_RE.test(lt)
         ) {
-          chunks.push(renderCollapsibleHudHtml(codeLines));
-        } else {
-          chunks.push(
-            `<pre class="my-3 overflow-x-auto rounded-xl border border-white/[0.08] bg-[#0b1220] p-3 font-mono text-[12.5px] leading-relaxed text-slate-200 whitespace-pre-wrap break-words">${escapeHtml(codeLines.join('\n'))}</pre>`,
-          );
+          continue;
         }
-        continue;
-      }
-
-      // Horizontal rule
-      if (HORIZONTAL_RULE_RE.test(trimmed)) {
-        chunks.push('<hr class="my-4 border-0 border-t border-white/[0.10]" />');
-        i += 1;
-        continue;
-      }
-
-      // Blockquote / System notification box (> ...)
-      if (/^\s*>/.test(line)) {
-        const quoteLines: string[] = [];
-        while (i < lines.length && /^\s*>/.test(lines[i])) {
-          quoteLines.push(lines[i].replace(/^\s*>\s?/, ''));
-          i += 1;
-        }
-        const firstNonEmpty = quoteLines.find((l) => l.trim().length > 0) || '';
-        if (SYSTEM_NOTICE_LINE_RE.test(firstNonEmpty.trim())) {
-          const { boxClass, headerClass } = getSystemBoxTone(firstNonEmpty);
-          let headerStyled = false;
-          const bodyHtml = quoteLines
-            .map((ql) => {
-              const qt = ql.trim();
-              if (!qt) return '<div class="h-1.5"></div>';
-              const formatted = formatInlineHtml(ql, charMatcher, searchRegex);
-              if (!headerStyled) {
-                headerStyled = true;
-                return `<div class="${headerClass} mb-1">${formatted}</div>`;
-              }
-              return `<div class="leading-relaxed">${formatted}</div>`;
-            })
-            .join('');
-          chunks.push(`<div class="${boxClass}">${bodyHtml}</div>`);
-        } else {
-          const bodyHtml = quoteLines
-            .map((ql) => {
-              if (!ql.trim()) return '<div class="h-1.5"></div>';
-              return `<div>${formatInlineHtml(ql, charMatcher, searchRegex)}</div>`;
-            })
-            .join('');
-          chunks.push(
-            `<blockquote class="my-3 rounded-r-xl border-l-2 border-sky-400/45 bg-white/[0.03] py-2 pr-3 pl-3.5 text-slate-300 italic">${bodyHtml}</blockquote>`,
-          );
-        }
-        continue;
-      }
-
-      // Multi-line HUD status block (e.g. ⛰️ [THÁI SƠ LINH GIỚI · TU TIÊN VRMMO HUD]) -> collapsible closed by default
-      const looksLikeHudHeader = HUD_BLOCK_HEADER_RE.test(trimmed);
-      let looksLikeUnheadedHud = false;
-      if (!looksLikeHudHeader && HUD_BODY_LINE_RE.test(trimmed) && !HUD_DIVIDER_LINE_RE.test(trimmed)) {
-        let nonDividerBodyHits = 1;
-        let lookahead = i + 1;
-        while (lookahead < lines.length && lookahead <= i + 6) {
-          const lt = lines[lookahead].trim();
-          if (!lt || HUD_DIVIDER_LINE_RE.test(lt)) {
-            lookahead += 1;
-            continue;
+        const metaMatch = FATE_UI_META_BRACKET_RE.exec(lt);
+        if (metaMatch) {
+          const mk = metaMatch[1].trim();
+          const mv = metaMatch[2].trim();
+          if (
+            !headerSubtitle &&
+            /^(?:tiêu\s*đề|title|tên|name|thời\s*gian|time|ngày|date|người\s*gửi|sender|nhóm|group)$/i.test(
+              mk,
+            )
+          ) {
+            headerSubtitle = mv;
+          } else {
+            extraMetaPairs.push({ k: mk, v: mv });
           }
-          if (isHudClusterLine(lines[lookahead])) {
-            nonDividerBodyHits += 1;
-            lookahead += 1;
-            if (nonDividerBodyHits >= 3) {
-              looksLikeUnheadedHud = true;
+          continue;
+        }
+        contentLines.push(ln);
+      }
+
+      const bodyHtml = compileLinesToHtml(contentLines, false);
+      const metaStripHtml =
+        extraMetaPairs.length > 0
+          ? `<div class="flex flex-wrap gap-x-3.5 gap-y-1 border-b border-white/[0.06] bg-white/[0.02] px-3.5 py-1.5 text-[11.5px] text-slate-300">${extraMetaPairs
+              .map(
+                ({ k, v }) =>
+                  `<span><span class="text-slate-400">${escapeHtml(k)}: </span><span class="font-medium text-slate-100">${formatInlineHtml(v, charMatcher, searchRegex)}</span></span>`,
+              )
+              .join('')}</div>`
+          : '';
+      const subtitleHtml = headerSubtitle
+        ? `<span class="truncate text-[11.5px] font-medium text-slate-200/90">${formatInlineHtml(headerSubtitle, charMatcher, searchRegex)}</span>`
+        : '';
+
+      const effectiveBodyHtml =
+        bodyHtml ||
+        (extraMetaPairs.length > 0
+          ? ''
+          : '<p class="text-xs italic text-slate-400">Đang nhận nội dung...</p>');
+
+      return `<div class="${theme.cardClass}"><div class="${theme.headerClass}"><div class="flex min-w-0 items-center gap-1.5"><span>${theme.icon}</span><span>${escapeHtml(theme.label)}</span></div>${subtitleHtml}</div>${metaStripHtml}${effectiveBodyHtml ? `<div class="space-y-1.5 px-3.5 py-2.5 text-[14px] leading-[1.7] text-slate-200/95">${effectiveBodyHtml}</div>` : ''}</div>`;
+    };
+
+    const renderFateUiWrapperLines = (fateLines: string[]): string => {
+      const subChunks: string[] = [];
+      let orphanLines: string[] = [];
+      let idx = 0;
+
+      const flushOrphan = () => {
+        const meaningful = orphanLines.some((l) => l.trim().length > 0);
+        if (meaningful) {
+          subChunks.push(renderFateUiCardHtml('fate_ui', orphanLines));
+        }
+        orphanLines = [];
+      };
+
+      while (idx < fateLines.length) {
+        const lt = fateLines[idx].trim();
+        const openSubMatch = TRIPLE_COLON_OPEN_LINE_RE.exec(lt);
+        if (openSubMatch) {
+          flushOrphan();
+          const subType = openSubMatch[1];
+          const subLines: string[] = [];
+          idx += 1;
+          while (idx < fateLines.length) {
+            const subTrimmed = fateLines[idx].trim();
+            if (TRIPLE_COLON_CLOSE_LINE_RE.test(subTrimmed)) {
+              idx += 1;
               break;
             }
+            if (TRIPLE_COLON_OPEN_LINE_RE.test(subTrimmed)) {
+              break;
+            }
+            subLines.push(fateLines[idx]);
+            idx += 1;
+          }
+          subChunks.push(renderFateUiCardHtml(subType, subLines));
+          continue;
+        }
+        if (TRIPLE_COLON_CLOSE_LINE_RE.test(lt)) {
+          idx += 1;
+          continue;
+        }
+        orphanLines.push(fateLines[idx]);
+        idx += 1;
+      }
+      flushOrphan();
+      if (subChunks.length === 0) {
+        return renderFateUiCardHtml('fate_ui', fateLines);
+      }
+      return subChunks.join('');
+    };
+
+    const compileLinesToHtml = (
+      lines: string[],
+      allowFateUiCards: boolean,
+    ): string => {
+      const chunks: string[] = [];
+      let i = 0;
+
+      while (i < lines.length) {
+        const line = lines[i];
+        const trimmed = line.trim();
+
+        if (!trimmed) {
+          i += 1;
+          continue;
+        }
+
+        // <fate_ui>...</fate_ui> block (including unclosed while streaming)
+        if (allowFateUiCards && FATE_UI_OPEN_LINE_RE.test(trimmed)) {
+          const fateLines: string[] = [];
+          i += 1;
+          while (
+            i < lines.length &&
+            !FATE_UI_CLOSE_LINE_RE.test(lines[i].trim())
+          ) {
+            if (STRICT_NON_DIVIDER_BOUNDARY_RE.test(lines[i])) {
+              break;
+            }
+            fateLines.push(lines[i]);
+            i += 1;
+          }
+          if (i < lines.length && FATE_UI_CLOSE_LINE_RE.test(lines[i].trim())) {
+            i += 1;
+          }
+          chunks.push(renderFateUiWrapperLines(fateLines));
+          continue;
+        }
+
+        // Standalone :::type ... ::: container block (e.g. :::dashboard, :::zhagao, :::thangyuan)
+        const containerMatch = allowFateUiCards
+          ? TRIPLE_COLON_OPEN_LINE_RE.exec(trimmed)
+          : null;
+        if (containerMatch) {
+          const containerType = containerMatch[1];
+          const cardLines: string[] = [];
+          i += 1;
+          while (i < lines.length) {
+            const nextTrimmed = lines[i].trim();
+            if (TRIPLE_COLON_CLOSE_LINE_RE.test(nextTrimmed)) {
+              i += 1;
+              break;
+            }
+            if (
+              FATE_UI_CLOSE_LINE_RE.test(nextTrimmed) ||
+              FATE_UI_OPEN_LINE_RE.test(nextTrimmed) ||
+              TRIPLE_COLON_OPEN_LINE_RE.test(nextTrimmed) ||
+              STRICT_NON_DIVIDER_BOUNDARY_RE.test(lines[i])
+            ) {
+              break;
+            }
+            cardLines.push(lines[i]);
+            i += 1;
+          }
+          chunks.push(renderFateUiCardHtml(containerType, cardLines));
+          continue;
+        }
+
+        // Stray closing </fate_ui> or ::: markers
+        if (
+          FATE_UI_CLOSE_LINE_RE.test(trimmed) ||
+          TRIPLE_COLON_CLOSE_LINE_RE.test(trimmed)
+        ) {
+          i += 1;
+          continue;
+        }
+
+        // Inline Tiếng lòng XML block (<wave_mind>...</wave_mind> or <inner_thought>...</inner_thought>)
+        if (/^<(?:wave_mind|inner_thought)\b[^>]*>$/i.test(trimmed)) {
+          const mindLines: string[] = [];
+          i += 1;
+          while (
+            i < lines.length &&
+            !/^<\/(?:wave_mind|inner_thought)\s*>$/i.test(lines[i].trim())
+          ) {
+            mindLines.push(lines[i]);
+            i += 1;
+          }
+          if (i < lines.length) i += 1;
+          const mindHtml = renderInlineMindHtml(mindLines);
+          if (mindHtml) chunks.push(mindHtml);
+          continue;
+        }
+        if (/^<\/(?:wave_mind|inner_thought)\s*>$/i.test(trimmed)) {
+          i += 1;
+          continue;
+        }
+
+        // Inline bracketed [Tiếng lòng] block placed right inside the narrative
+        const inlineMindHeaderMatch = INNER_THOUGHT_HEADER_RE.exec(line);
+        if (inlineMindHeaderMatch) {
+          const mindLines: string[] = [];
+          const restOnHeader = (inlineMindHeaderMatch[1] || '').trim();
+          if (restOnHeader) mindLines.push(restOnHeader);
+          i += 1;
+          // Skip at most one blank line right below header if body starts on next line
+          if (mindLines.length === 0 && i < lines.length && !lines[i].trim()) {
+            i += 1;
+          }
+          while (i < lines.length) {
+            const nextTrimmed = lines[i].trim();
+            if (!nextTrimmed) {
+              if (mindLines.length > 0) break;
+              i += 1;
+              continue;
+            }
+            if (
+              HUD_OR_BLOCK_BOUNDARY_RE.test(lines[i]) ||
+              INNER_THOUGHT_HEADER_RE.test(lines[i]) ||
+              PARALLEL_WORLD_HEADER_RE.test(lines[i]) ||
+              HEADING_RE.test(lines[i]) ||
+              HORIZONTAL_RULE_RE.test(nextTrimmed)
+            ) {
+              break;
+            }
+            mindLines.push(lines[i]);
+            i += 1;
+          }
+          const mindHtml = renderInlineMindHtml(mindLines);
+          if (mindHtml) chunks.push(mindHtml);
+          continue;
+        }
+
+        // Fenced code / RPG stat block
+        if (trimmed.startsWith('```')) {
+          const codeLines: string[] = [];
+          i += 1;
+          while (i < lines.length && !lines[i].trim().startsWith('```')) {
+            codeLines.push(lines[i]);
+            i += 1;
+          }
+          if (i < lines.length) i += 1;
+          const nonEmptyCodeLines = codeLines.filter((cl) => cl.trim().length > 0);
+          const hudRatio =
+            nonEmptyCodeLines.length > 0
+              ? nonEmptyCodeLines.filter((cl) => isHudClusterLine(cl)).length /
+                nonEmptyCodeLines.length
+              : 0;
+          if (
+            nonEmptyCodeLines.length >= 3 &&
+            (HUD_BLOCK_HEADER_RE.test(nonEmptyCodeLines[0].trim()) || hudRatio >= 0.65)
+          ) {
+            chunks.push(renderCollapsibleHudHtml(codeLines));
           } else {
-            break;
+            chunks.push(
+              `<pre class="my-3 overflow-x-auto rounded-xl border border-white/[0.08] bg-[#0b1220] p-3 font-mono text-[12.5px] leading-relaxed text-slate-200 whitespace-pre-wrap break-words">${escapeHtml(codeLines.join('\n'))}</pre>`,
+            );
+          }
+          continue;
+        }
+
+        // Horizontal rule
+        if (HORIZONTAL_RULE_RE.test(trimmed)) {
+          chunks.push('<hr class="my-4 border-0 border-t border-white/[0.10]" />');
+          i += 1;
+          continue;
+        }
+
+        // Blockquote / System notification box (> ...)
+        if (/^\s*>/.test(line)) {
+          const quoteLines: string[] = [];
+          while (i < lines.length && /^\s*>/.test(lines[i])) {
+            quoteLines.push(lines[i].replace(/^\s*>\s?/, ''));
+            i += 1;
+          }
+          const firstNonEmpty = quoteLines.find((l) => l.trim().length > 0) || '';
+          if (SYSTEM_NOTICE_LINE_RE.test(firstNonEmpty.trim())) {
+            const { boxClass, headerClass } = getSystemBoxTone(firstNonEmpty);
+            let headerStyled = false;
+            const bodyHtml = quoteLines
+              .map((ql) => {
+                const qt = ql.trim();
+                if (!qt) return '<div class="h-1.5"></div>';
+                const formatted = formatInlineHtml(ql, charMatcher, searchRegex);
+                if (!headerStyled) {
+                  headerStyled = true;
+                  return `<div class="${headerClass} mb-1">${formatted}</div>`;
+                }
+                return `<div class="leading-relaxed">${formatted}</div>`;
+              })
+              .join('');
+            chunks.push(`<div class="${boxClass}">${bodyHtml}</div>`);
+          } else {
+            const bodyHtml = quoteLines
+              .map((ql) => {
+                if (!ql.trim()) return '<div class="h-1.5"></div>';
+                return `<div>${formatInlineHtml(ql, charMatcher, searchRegex)}</div>`;
+              })
+              .join('');
+            chunks.push(
+              `<blockquote class="my-3 rounded-r-xl border-l-2 border-sky-400/45 bg-white/[0.03] py-2 pr-3 pl-3.5 text-slate-300 italic">${bodyHtml}</blockquote>`,
+            );
+          }
+          continue;
+        }
+
+        // Multi-line HUD status block (e.g. ⛰️ [THÁI SƠ LINH GIỚI · TU TIÊN VRMMO HUD]) -> collapsible closed by default
+        const looksLikeHudHeader = HUD_BLOCK_HEADER_RE.test(trimmed);
+        let looksLikeUnheadedHud = false;
+        if (!looksLikeHudHeader && HUD_BODY_LINE_RE.test(trimmed) && !HUD_DIVIDER_LINE_RE.test(trimmed)) {
+          let nonDividerBodyHits = 1;
+          let lookahead = i + 1;
+          while (lookahead < lines.length && lookahead <= i + 6) {
+            const lt = lines[lookahead].trim();
+            if (!lt || HUD_DIVIDER_LINE_RE.test(lt)) {
+              lookahead += 1;
+              continue;
+            }
+            if (isHudClusterLine(lines[lookahead])) {
+              nonDividerBodyHits += 1;
+              lookahead += 1;
+              if (nonDividerBodyHits >= 3) {
+                looksLikeUnheadedHud = true;
+                break;
+              }
+            } else {
+              break;
+            }
           }
         }
-      }
 
-      if (looksLikeHudHeader || looksLikeUnheadedHud) {
-        const hudLines: string[] = [lines[i]];
-        let j = i + 1;
-        while (j < lines.length) {
-          const nextLine = lines[j];
-          const nextTrimmed = nextLine.trim();
-          if (!nextTrimmed) {
-            let probe = j + 1;
-            while (probe < lines.length && !lines[probe].trim()) probe += 1;
-            if (probe < lines.length && isHudClusterLine(lines[probe])) {
+        if (looksLikeHudHeader || looksLikeUnheadedHud) {
+          const hudLines: string[] = [lines[i]];
+          let j = i + 1;
+          while (j < lines.length) {
+            const nextLine = lines[j];
+            const nextTrimmed = nextLine.trim();
+            if (!nextTrimmed) {
+              let probe = j + 1;
+              while (probe < lines.length && !lines[probe].trim()) probe += 1;
+              if (probe < lines.length && isHudClusterLine(lines[probe])) {
+                j += 1;
+                continue;
+              }
+              break;
+            }
+            if (isHudClusterLine(nextLine)) {
+              hudLines.push(nextLine);
               j += 1;
               continue;
             }
             break;
           }
-          if (isHudClusterLine(nextLine)) {
-            hudLines.push(nextLine);
-            j += 1;
+          const meaningfulHudLines = hudLines.filter(
+            (ln) => ln.trim().length > 0 && !HUD_DIVIDER_LINE_RE.test(ln.trim()),
+          );
+          if (meaningfulHudLines.length >= 2) {
+            chunks.push(renderCollapsibleHudHtml(hudLines));
+            i = j;
             continue;
           }
-          break;
         }
-        const meaningfulHudLines = hudLines.filter(
-          (ln) => ln.trim().length > 0 && !HUD_DIVIDER_LINE_RE.test(ln.trim()),
-        );
-        if (meaningfulHudLines.length >= 2) {
-          chunks.push(renderCollapsibleHudHtml(hudLines));
-          i = j;
+
+        // Standalone System Notification line without `>` prefix
+        if (SYSTEM_NOTICE_LINE_RE.test(trimmed)) {
+          const { boxClass, headerClass } = getSystemBoxTone(trimmed);
+          const formatted = formatInlineHtml(trimmed, charMatcher, searchRegex);
+          chunks.push(
+            `<div class="${boxClass}"><div class="${headerClass}">${formatted}</div></div>`,
+          );
+          i += 1;
           continue;
         }
-      }
 
-      // Standalone System Notification line without `>` prefix
-      if (SYSTEM_NOTICE_LINE_RE.test(trimmed)) {
-        const { boxClass, headerClass } = getSystemBoxTone(trimmed);
-        const formatted = formatInlineHtml(trimmed, charMatcher, searchRegex);
-        chunks.push(
-          `<div class="${boxClass}"><div class="${headerClass}">${formatted}</div></div>`,
-        );
-        i += 1;
-        continue;
-      }
-
-      // Markdown table (| a | b |)
-      if (trimmed.startsWith('|') && trimmed.endsWith('|') && trimmed.length > 2) {
-        const tableLines: string[] = [];
-        while (
-          i < lines.length &&
-          lines[i].trim().startsWith('|') &&
-          lines[i].trim().endsWith('|')
-        ) {
-          tableLines.push(lines[i].trim());
-          i += 1;
-        }
-        if (tableLines.length >= 2) {
-          const rowsHtml: string[] = [];
-          let isFirstRow = true;
-          for (const rowLine of tableLines) {
-            if (/^\|[\s:|\-]+\|$/.test(rowLine)) continue;
-            const cells = rowLine
-              .slice(1, -1)
-              .split('|')
-              .map((c) => c.trim());
-            const cellTag = isFirstRow ? 'th' : 'td';
-            const cellCls = isFirstRow
-              ? 'border-b border-white/[0.10] bg-white/[0.04] px-3 py-2 font-semibold text-sky-200'
-              : 'border-b border-white/[0.05] px-3 py-1.5 text-slate-200';
-            rowsHtml.push(
-              `<tr>${cells
-                .map(
-                  (cell) =>
-                    `<${cellTag} class="${cellCls}">${formatInlineHtml(cell, charMatcher, searchRegex)}</${cellTag}>`,
-                )
-                .join('')}</tr>`,
+        // Markdown table (| a | b |)
+        if (trimmed.startsWith('|') && trimmed.endsWith('|') && trimmed.length > 2) {
+          const tableLines: string[] = [];
+          while (
+            i < lines.length &&
+            lines[i].trim().startsWith('|') &&
+            lines[i].trim().endsWith('|')
+          ) {
+            tableLines.push(lines[i].trim());
+            i += 1;
+          }
+          if (tableLines.length >= 2) {
+            const rowsHtml: string[] = [];
+            let isFirstRow = true;
+            for (const rowLine of tableLines) {
+              if (/^\|[\s:|\-]+\|$/.test(rowLine)) continue;
+              const cells = rowLine
+                .slice(1, -1)
+                .split('|')
+                .map((c) => c.trim());
+              const cellTag = isFirstRow ? 'th' : 'td';
+              const cellCls = isFirstRow
+                ? 'border-b border-white/[0.10] bg-white/[0.04] px-3 py-2 font-semibold text-sky-200'
+                : 'border-b border-white/[0.05] px-3 py-1.5 text-slate-200';
+              rowsHtml.push(
+                `<tr>${cells
+                  .map(
+                    (cell) =>
+                      `<${cellTag} class="${cellCls}">${formatInlineHtml(cell, charMatcher, searchRegex)}</${cellTag}>`,
+                  )
+                  .join('')}</tr>`,
+              );
+              isFirstRow = false;
+            }
+            chunks.push(
+              `<div class="my-3 overflow-x-auto rounded-xl border border-white/[0.09] bg-[#0d1526]/90"><table class="w-full border-collapse text-left text-[13px]"><tbody>${rowsHtml.join('')}</tbody></table></div>`,
             );
-            isFirstRow = false;
+            continue;
           }
+          // Single pipe line fallback
           chunks.push(
-            `<div class="my-3 overflow-x-auto rounded-xl border border-white/[0.09] bg-[#0d1526]/90"><table class="w-full border-collapse text-left text-[13px]"><tbody>${rowsHtml.join('')}</tbody></table></div>`,
+            `<p class="mb-3 last:mb-0">${formatInlineHtml(trimmed, charMatcher, searchRegex)}</p>`,
           );
           continue;
         }
-        // Single pipe line fallback
-        chunks.push(
-          `<p class="mb-3 last:mb-0">${formatInlineHtml(trimmed, charMatcher, searchRegex)}</p>`,
-        );
-        continue;
-      }
 
-      // Box-drawing HUD frame lines (╔═══╗ / ┌───┐ / ║ ... ║)
-      if (BOX_DRAWING_LINE_RE.test(trimmed)) {
-        const boxLines: string[] = [];
-        while (
-          i < lines.length &&
-          (BOX_DRAWING_LINE_RE.test(lines[i].trim()) ||
-            /^\s*[║│]/.test(lines[i]))
-        ) {
-          const stripped = lines[i].replace(/^\s*[║│]\s?/, '').replace(/\s?[║│]\s*$/, '');
-          if (!/^[╔╠╚┌├└═─╗╣╝┐┤┘\s]+$/.test(stripped)) {
-            boxLines.push(stripped);
+        // Box-drawing HUD frame lines (╔═══╗ / ┌───┐ / ║ ... ║)
+        if (BOX_DRAWING_LINE_RE.test(trimmed)) {
+          const boxLines: string[] = [];
+          while (
+            i < lines.length &&
+            (BOX_DRAWING_LINE_RE.test(lines[i].trim()) ||
+              /^\s*[║│]/.test(lines[i]))
+          ) {
+            const stripped = lines[i].replace(/^\s*[║│]\s?/, '').replace(/\s?[║│]\s*$/, '');
+            if (!/^[╔╠╚┌├└═─╗╣╝┐┤┘\s]+$/.test(stripped)) {
+              boxLines.push(stripped);
+            }
+            i += 1;
+          }
+          if (boxLines.length > 0) {
+            const innerHtml = boxLines
+              .map(
+                (bl) =>
+                  `<div class="leading-relaxed">${formatInlineHtml(bl, charMatcher, searchRegex)}</div>`,
+              )
+              .join('');
+            chunks.push(
+              `<div class="my-3 rounded-xl border border-sky-400/24 bg-[#0d1628]/90 px-3.5 py-2.5 text-[13.5px] text-slate-200">${innerHtml}</div>`,
+            );
+          }
+          continue;
+        }
+
+        // Headings (# .. ####)
+        const headingMatch = HEADING_RE.exec(line);
+        if (headingMatch) {
+          const level = headingMatch[1].length;
+          const content = formatInlineHtml(headingMatch[2].trim(), charMatcher, searchRegex);
+          if (level <= 2) {
+            chunks.push(
+              `<h3 class="mt-4 mb-2 text-[17px] font-bold tracking-tight text-sky-200">${content}</h3>`,
+            );
+          } else {
+            chunks.push(
+              `<h4 class="mt-3.5 mb-1.5 text-[15.5px] font-bold text-slate-100">${content}</h4>`,
+            );
           }
           i += 1;
+          continue;
         }
-        if (boxLines.length > 0) {
-          const innerHtml = boxLines
-            .map(
-              (bl) =>
-                `<div class="leading-relaxed">${formatInlineHtml(bl, charMatcher, searchRegex)}</div>`,
-            )
-            .join('');
-          chunks.push(
-            `<div class="my-3 rounded-xl border border-sky-400/24 bg-[#0d1628]/90 px-3.5 py-2.5 text-[13.5px] text-slate-200">${innerHtml}</div>`,
-          );
-        }
-        continue;
-      }
 
-      // Headings (# .. ####)
-      const headingMatch = HEADING_RE.exec(line);
-      if (headingMatch) {
-        const level = headingMatch[1].length;
-        const content = formatInlineHtml(headingMatch[2].trim(), charMatcher, searchRegex);
-        if (level <= 2) {
+        // Unordered list
+        if (UNORDERED_LIST_RE.test(line)) {
+          const items: string[] = [];
+          while (i < lines.length) {
+            const m = UNORDERED_LIST_RE.exec(lines[i]);
+            if (!m) break;
+            items.push(
+              `<li class="pl-0.5">${formatInlineHtml(m[1], charMatcher, searchRegex)}</li>`,
+            );
+            i += 1;
+          }
           chunks.push(
-            `<h3 class="mt-4 mb-2 text-[17px] font-bold tracking-tight text-sky-200">${content}</h3>`,
+            `<ul class="my-2.5 list-disc space-y-1.5 pl-5 marker:text-sky-400/75">${items.join('')}</ul>`,
           );
-        } else {
-          chunks.push(
-            `<h4 class="mt-3.5 mb-1.5 text-[15.5px] font-bold text-slate-100">${content}</h4>`,
-          );
+          continue;
         }
+
+        // Ordered list
+        if (ORDERED_LIST_RE.test(line)) {
+          const items: string[] = [];
+          while (i < lines.length) {
+            const m = ORDERED_LIST_RE.exec(lines[i]);
+            if (!m) break;
+            items.push(
+              `<li class="pl-0.5">${formatInlineHtml(m[2], charMatcher, searchRegex)}</li>`,
+            );
+            i += 1;
+          }
+          chunks.push(
+            `<ol class="my-2.5 list-decimal space-y-1.5 pl-5 marker:text-sky-400/75">${items.join('')}</ol>`,
+          );
+          continue;
+        }
+
+        // Standard story paragraph line
+        chunks.push(
+          `<p class="mb-3 last:mb-0">${formatInlineHtml(line, charMatcher, searchRegex)}</p>`,
+        );
         i += 1;
-        continue;
       }
 
-      // Unordered list
-      if (UNORDERED_LIST_RE.test(line)) {
-        const items: string[] = [];
-        while (i < lines.length) {
-          const m = UNORDERED_LIST_RE.exec(lines[i]);
-          if (!m) break;
-          items.push(
-            `<li class="pl-0.5">${formatInlineHtml(m[1], charMatcher, searchRegex)}</li>`,
-          );
-          i += 1;
-        }
-        chunks.push(
-          `<ul class="my-2.5 list-disc space-y-1.5 pl-5 marker:text-sky-400/75">${items.join('')}</ul>`,
-        );
-        continue;
-      }
+      return chunks.join('');
+    };
 
-      // Ordered list
-      if (ORDERED_LIST_RE.test(line)) {
-        const items: string[] = [];
-        while (i < lines.length) {
-          const m = ORDERED_LIST_RE.exec(lines[i]);
-          if (!m) break;
-          items.push(
-            `<li class="pl-0.5">${formatInlineHtml(m[2], charMatcher, searchRegex)}</li>`,
-          );
-          i += 1;
-        }
-        chunks.push(
-          `<ol class="my-2.5 list-decimal space-y-1.5 pl-5 marker:text-sky-400/75">${items.join('')}</ol>`,
-        );
-        continue;
-      }
-
-      // Standard story paragraph line
-      chunks.push(
-        `<p class="mb-3 last:mb-0">${formatInlineHtml(line, charMatcher, searchRegex)}</p>`,
-      );
-      i += 1;
-    }
-
-    compiled = chunks.join('');
+    compiled = compileLinesToHtml(normalizedForBlocks.split(/\r?\n/), true);
   }
 
   if (useCache) {
@@ -1110,6 +1449,8 @@ function splitStoryTextForMiddleSlot(text: string): [string, string] {
   let acc = 0;
   let inFence = false;
   let inMindBlock = false;
+  let inFateUiBlock = false;
+  let inTripleColonBlock = false;
   let bestSplitIdx = -1;
   let bestDist = Infinity;
 
@@ -1124,8 +1465,20 @@ function splitStoryTextForMiddleSlot(text: string): [string, string] {
     if (/<\/(?:wave_mind|inner_thought)\s*>/i.test(trimmed)) {
       inMindBlock = false;
     }
+    if (/<fate_ui\b[^>]*>/i.test(trimmed)) {
+      inFateUiBlock = true;
+    }
+    if (/<\/fate_ui\s*>/i.test(trimmed)) {
+      inFateUiBlock = false;
+    }
+    if (/^:::[a-zA-Z0-9_-]+/.test(trimmed)) {
+      inTripleColonBlock = true;
+    }
+    if (/^:::\s*$/.test(trimmed)) {
+      inTripleColonBlock = false;
+    }
     acc += lines[i].length + 1;
-    if (inFence || inMindBlock) continue;
+    if (inFence || inMindBlock || inFateUiBlock || inTripleColonBlock) continue;
     // Do not split inside consecutive blockquote lines
     if (/^\s*>/.test(lines[i]) && /^\s*>/.test(lines[i + 1])) continue;
     const dist = Math.abs(acc - targetChars);

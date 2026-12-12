@@ -664,7 +664,7 @@ export function parseStoryTurnStream(
     isStreaming,
   );
 
-  sanitizedWorking = sanitizeFateUiAndRawTokens(sanitizedWorking, {
+  sanitizedWorking = sanitizeFateUiSpeakerTokens(sanitizedWorking, {
     isStreaming,
   });
 
@@ -721,7 +721,7 @@ export function splitNarrativeAndMeta(
   }
   const fallbackSource = showRawTags
     ? String(raw || '')
-    : sanitizeFateUiAndRawTokens(stripHiddenMvuTags(String(raw || '')));
+    : sanitizeFateUiSpeakerTokens(stripHiddenMvuTags(String(raw || '')));
   const fallback = normalizeText(fallbackSource);
   return {
     mainText: parsed.inDraftPhase && !showRawTags ? '' : fallback,
@@ -1505,12 +1505,12 @@ const FATE_UI_STRUCTURAL_ROW_KIND_RE =
   /^(?:stat|kpi|metric|row|item|field|info|meta|tx|entry|post|comment|floor|lầu|msg|chat|note|alert|notice|row_item)$/i;
 
 /**
- * Strips `<fate_ui>`, `</fate_ui>`, HTML-escaped `&lt;fate_ui&gt;` / `&lt;/fate_ui&gt;`,
- * container markers like `:::dashboard`, `:::zhagao`, `:::thangyuan`, `:::[a-zA-Z0-9_-]+`,
- * closing `:::`, and converts speaker tokens `{Cao|}` / `{Thang|}` into clean Markdown
- * before rendering (applied to both streaming and completed/saved messages).
+ * Normalizes escaped/fullwidth `<fate_ui>` tags and converts character/speaker tokens
+ * (`{Cao|}` -> `**Bánh Rán:** `, `{Thang|}` -> `**Thang Viên:** `, `{Tôi|}`, `{Lầu|}`, etc.)
+ * across both streaming and saved messages while PRESERVING `<fate_ui>`, `</fate_ui>`,
+ * `:::type`, and `:::` container markers so UI renderers wrap them into styled Cards.
  */
-export function sanitizeFateUiAndRawTokens(
+export function sanitizeFateUiSpeakerTokens(
   input: string,
   options?: { isStreaming?: boolean },
 ): string {
@@ -1519,28 +1519,13 @@ export function sanitizeFateUiAndRawTokens(
 
   let out = raw;
 
-  // 1. Strip <fate_ui> / </fate_ui> (standard, spaced, markdown-wrapped, escaped &lt;fate_ui&gt;, fullwidth ＜fate_ui＞)
-  out = out
-    .replace(
-      /(^|\r?\n)[ \t]*(?:`+|\*\*|__)?(?:<|&lt;|＜)\s*\/?\s*fate_ui\b[^>&＞\r\n]*?(?:>|&gt;|＞)(?:`+|\*\*|__)?[ \t]*(?=\r?\n|$)/gi,
-      '',
-    )
-    .replace(
-      /(?:`+|\*\*|__)?(?:<|&lt;|＜)\s*\/?\s*fate_ui\b[^>&＞\r\n]*?(?:>|&gt;|＞)(?:`+|\*\*|__)?/gi,
-      '',
-    );
+  // 1. Normalize escaped / fullwidth / markdown-wrapped <fate_ui> & </fate_ui> tags to canonical <fate_ui> / </fate_ui>
+  out = out.replace(
+    /(?:`+|\*\*|__)?(?:<|&lt;|＜)\s*(\/?)\s*fate_ui\b[^>&＞\r\n]*?(?:>|&gt;|＞)(?:`+|\*\*|__)?/gi,
+    (_m, slash: string) => (slash ? '</fate_ui>' : '<fate_ui>'),
+  );
 
-  // 2. Strip container openers/closers (:::dashboard, :::zhagao, :::thangyuan, :::type, :::) without harming inner content
-  out = out
-    .replace(
-      /(^|\r?\n)[ \t]*(?:`+|\*\*|__)?:::[a-zA-Z0-9_-]*(?:`+|\*\*|__)?[ \t]*(?=\r?\n|$)/g,
-      '',
-    )
-    .replace(/^([ \t]*):::[a-zA-Z0-9_-]+[ \t]+/gm, '$1')
-    .replace(/:::[a-zA-Z0-9_-]+[ \t]*/g, '')
-    .replace(/[ \t]*:::[ \t]*(?=\r?\n|$)/g, '');
-
-  // 3. Convert speaker & character tokens {Cao|} -> **Bánh Rán:** , {Thang|} -> **Thang Viên:** , and clean stray {Speaker|...}
+  // 2. Convert speaker & character tokens {Cao|} -> **Bánh Rán:** , {Thang|} -> **Thang Viên:** , and clean stray {Speaker|...}
   out = out
     .replace(
       /(^|[^{])(?:`+|\*\*|__)?\{\s*Cao\s*\|\s*\}(?:`+|\*\*|__)?(?!\})[ \t]*/gi,
@@ -1594,28 +1579,53 @@ export function sanitizeFateUiAndRawTokens(
       },
     );
 
-  // 4. While streaming, hold back incomplete trailing fragments so raw tags/tokens don't flash
+  // 3. While streaming, hold back incomplete trailing fragments of <fate_ui, `::` (before 3rd `:`), or `{Cao|`
   if (options?.isStreaming) {
     out = out
       .replace(
         /(?:<|&lt;|＜)\s*\/?\s*f(?:a(?:t(?:e(?:_(?:u(?:i)?)?)?)?)?)?(?:\b[^>]*?)?$/i,
         '',
       )
-      .replace(/(?:^|\r?\n)[ \t]*:{2,3}[a-zA-Z0-9_-]*[ \t]*$/g, '')
-      .replace(/[ \t]*:{2,3}[ \t]*$/g, '')
+      .replace(/(?:^|\r?\n)[ \t]*::[ \t]*$/g, '')
       .replace(
         /(^|[^{])\{\s*(?:C(?:a(?:o)?)?|T(?:h(?:a(?:n(?:g)?)?)?|ô(?:i)?)?|L(?:ầ(?:u)?)?)(?:\s*\|[^}\r\n]*)?$/i,
         '$1',
       );
   }
 
-  // 5. Collapse consecutive blank lines (3+ newlines -> 2 newlines) after stripping tags
-  out = out
+  // 4. Collapse consecutive blank lines (3+ newlines -> 2 newlines)
+  out = out.replace(/\r\n/g, '\n').replace(/\n(?:[ \t]*\n){2,}/g, '\n\n');
+
+  return out;
+}
+
+/**
+ * Strips `<fate_ui>`, `</fate_ui>`, `:::type`, and `:::` markers for plain-text consumers
+ * (e.g. RAG/memory extraction) while converting speaker tokens cleanly.
+ */
+export function stripFateUiContainerMarkers(
+  input: string,
+  options?: { isStreaming?: boolean },
+): string {
+  const withCleanTokens = sanitizeFateUiSpeakerTokens(input, options);
+  if (!withCleanTokens) return '';
+
+  return withCleanTokens
+    .replace(
+      /(^|\r?\n)[ \t]*<\/?\s*fate_ui\b[^>]*>[ \t]*(?=\r?\n|$)/gi,
+      '',
+    )
+    .replace(/<\/?\s*fate_ui\b[^>]*>/gi, '')
+    .replace(
+      /(^|\r?\n)[ \t]*(?:`+|\*\*|__)?:::[a-zA-Z0-9_-]*(?:`+|\*\*|__)?[ \t]*(?=\r?\n|$)/g,
+      '',
+    )
+    .replace(/^([ \t]*):::[a-zA-Z0-9_-]+[ \t]+/gm, '$1')
+    .replace(/:::[a-zA-Z0-9_-]+[ \t]*/g, '')
+    .replace(/[ \t]*:::[ \t]*(?=\r?\n|$)/g, '')
     .replace(/\r\n/g, '\n')
     .replace(/^\n+/, '')
     .replace(/\n(?:[ \t]*\n){2,}/g, '\n\n');
-
-  return out;
 }
 
 export function sanitizeCompletedStoryResponse(raw: string): string {
@@ -1623,12 +1633,12 @@ export function sanitizeCompletedStoryResponse(raw: string): string {
   if (!original) return '';
 
   const parsed = parseStoryTurnStream(original, false, false);
-  const cleanMain = sanitizeFateUiAndRawTokens(
+  const cleanMain = sanitizeFateUiSpeakerTokens(
     normalizeParallelWorldTags(stripHiddenMvuTags(parsed.mainText).trim()),
   ).trim();
   if (!cleanMain) {
     // Fallback without leaking raw <mvu_state> / <UpdateVariable> / <JSONPatch> blocks if prose existed outside them
-    const strippedFallback = sanitizeFateUiAndRawTokens(
+    const strippedFallback = sanitizeFateUiSpeakerTokens(
       stripHiddenMvuTags(original)
         .replace(/<UpdateVariable\b[^>]*>[\s\S]*?<\/UpdateVariable\s*>/gi, '')
         .replace(/<JSONPatch\b[^>]*>[\s\S]*?<\/JSONPatch\s*>/gi, '')
@@ -1636,7 +1646,7 @@ export function sanitizeCompletedStoryResponse(raw: string): string {
     ).trim();
     return strippedFallback;
   }
-  const cleanMeta = sanitizeFateUiAndRawTokens(
+  const cleanMeta = sanitizeFateUiSpeakerTokens(
     stripHiddenMvuTags(parsed.metaText || '').trim(),
   ).trim();
   if (cleanMeta) {
