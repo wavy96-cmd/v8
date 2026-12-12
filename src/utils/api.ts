@@ -199,6 +199,7 @@ import {
   isEnglishThinkingHeadingLine,
   repairTruncatedJson,
   sanitizeCompletedStoryResponse,
+  sanitizeFateUiAndRawTokens,
   splitNarrativeAndMeta,
   stripHiddenSceneAuditTags,
 } from './saveParser';
@@ -4166,6 +4167,12 @@ export function buildMessagesPayload(
     ].join('\n'),
   });
 
+  // Mandatory anti-raw-tag display rule sent on EVERY turn (overrides any Preset/Lorebook <fate_ui> / :::type / {Cao|} syntax)
+  msgs.push({
+    role: 'system',
+    content: buildNoRawFormattingTagsRuleBlock(),
+  });
+
   // 4-BAR LYRIC PACING HARD LOCK — MUST BE AT THE VERY END OF SYSTEM PROMPT
   // Active whenever in Showbiz world OR whenever user turn contains song lyrics / lyric mode is active.
   const isShowbizWorldForLyric = isShowbizWorldForLyricPacing(
@@ -4812,6 +4819,15 @@ function buildEidolonNoAutoCurrencyConversionRule(): string {
   ].join('\n');
 }
 
+function buildNoRawFormattingTagsRuleBlock(): string {
+  return [
+    '[QUY TẮC ĐỊNH DẠNG HIỂN THỊ — CẤM THẺ THÔ]',
+    '- TUYỆT ĐỐI KHÔNG xuất các thẻ kỹ thuật như `<fate_ui>`, `</fate_ui>`, `:::dashboard`, `:::zhagao`, `:::thangyuan` hoặc các biến token dạng `{Cao|}`, `{Thang|}` ra văn bản.',
+    '- Mọi bảng biểu, thông số hậu đài hoặc khung thông báo hệ thống phải trình bày bằng bảng Markdown chuẩn hoặc Blockquote (`>`).',
+    '- Khi nhân vật hoặc trợ lý phát ngôn, viết lời thoại trực tiếp bằng tiếng Việt tự nhiên, không chèn ký tự điều khiển ở đầu câu.',
+  ].join('\n');
+}
+
 /**
  * Builds a lean, quota-saving message payload to continue an interrupted/length-capped turn
  * right from its exact last unfinished sentence without resending the full bloated history.
@@ -4997,6 +5013,8 @@ function buildContinueFragmentMessages(
     detectSongLyricsCue(curTurn?.user || '', false)
       ? ['', buildFourBarLyricPacingBlock(detectSongLyricsCue(curTurn?.user || '', false))]
       : []),
+    '',
+    buildNoRawFormattingTagsRuleBlock(),
   ]
     .filter(Boolean)
     .join('\n');
@@ -5308,6 +5326,8 @@ function buildSeamlessAutoResumeMessages(options: {
     missingTags.length > 0
       ? `${keepExpandedResumeDepth ? '4' : '3'}. Sau khi hoàn tất trọn vẹn chính văn (hoặc đóng phần thẻ đang dở), BẮT BUỘC ${missingTags.join(' rồi ')} và DỪNG NGAY lập tức.`
       : `${keepExpandedResumeDepth ? '4' : '3'}. Hoàn tất trọn vẹn phần kết của lượt truyện rồi DỪNG NGAY lập tức.`,
+    '',
+    buildNoRawFormattingTagsRuleBlock(),
   ];
 
   // If <UpdateVariable> or <mvu_state> is still missing, attach the MVU directive so the schema stays 100% accurate
@@ -14042,7 +14062,9 @@ function trimToCleanSentence(text: string | undefined | null, maxLen: number): s
 }
 
 export function stripStoryPlanningAndMeta(raw: string): string {
-  let txt = stripHiddenSceneAuditTags(String(raw || ''));
+  let txt = sanitizeFateUiAndRawTokens(
+    stripHiddenSceneAuditTags(String(raw || '')),
+  );
   if (!txt.trim()) return '';
 
   // 1. Strip paired reasoning/system XML tags, private <wave_mind> / off-stage <wave_parallel> cards, and beat image prompt blocks

@@ -25,6 +25,7 @@ import {
 import { useResolvedMediaUrl } from '../hooks/useResolvedMediaUrl';
 import {
   parseStoryTurnStream,
+  sanitizeFateUiAndRawTokens,
   stripHiddenSceneAuditTags,
 } from '../utils/saveParser';
 import { StoryBeatImageCard } from './StoryBeatImageCard';
@@ -654,12 +655,17 @@ function compileStoryTextToHtml(
     useCache?: boolean;
   } = {},
 ): string {
-  const text = stripHiddenSceneAuditTags(rawText || '');
   const showRawTags = Boolean(options.showRawTags);
+  const rawAuditStripped = stripHiddenSceneAuditTags(rawText || '');
+  const useCache = options.useCache !== false;
+  const text = showRawTags
+    ? rawAuditStripped
+    : sanitizeFateUiAndRawTokens(rawAuditStripped, {
+        isStreaming: !useCache,
+      });
   const query = (options.highlightQuery || '').trim();
   const charMatcher = options.charMatcher || EMPTY_CHAR_MATCHER;
   const emptyPlaceholder = options.emptyPlaceholder || '';
-  const useCache = options.useCache !== false;
 
   if (!text.trim()) {
     return emptyPlaceholder

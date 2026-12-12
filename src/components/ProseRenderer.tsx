@@ -7,6 +7,7 @@ import {
 import { findMatchRanges } from '../utils/search';
 import { normalizeFootballLevelUpHud } from '../utils/footballMvuHelper';
 import {
+  sanitizeFateUiAndRawTokens,
   stripHiddenMvuTags,
   stripHiddenSceneAuditTags,
 } from '../utils/saveParser';
@@ -525,7 +526,11 @@ function parseProseBlocks(
     : normalizeFootballLevelUpHud(mvuSafeInput, prevFootballOvr, {
         knownSyncedOvr: knownFootballOvr,
       }).text;
-  const normalizedInput = stripResidualFenceWrappers(hudSafeInput, isStreaming)
+  const unfencedInput = stripResidualFenceWrappers(hudSafeInput, isStreaming);
+  const fateCleanInput = showRawTags
+    ? unfencedInput
+    : sanitizeFateUiAndRawTokens(unfencedInput, { isStreaming });
+  const normalizedInput = fateCleanInput
     .replace(
       /(?:`+|\*\*|__)\s*(?:<|&lt;|＜)\s*(\/?)\s*(?:parallel[\s_-]*world|wave[\s_-]*parallel)\b[^>&＞]*?(?:>|&gt;|＞)\s*(?:`+|\*\*|__)/gi,
       (_m, slash: string) => (slash ? '</wave_parallel>' : '<wave_parallel>'),
